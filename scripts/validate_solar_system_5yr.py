@@ -2,6 +2,7 @@
 """Five-year, zero-softening Solar System integration vs JPL Horizons / NAIF SAT415."""
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
@@ -442,11 +443,12 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, moon_gm, steps):
+def write_inputs(payload, moon_gm, steps, moon_gravity_enabled=True):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
-            gm = moon_gm.get(body["name"], 0.0) if body["kind"] == "moon" else 0.0
+            gm = (moon_gm.get(body["name"], 0.0)
+                  if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
             mass = (gm * 8000000.0 / GM_SUN_KM3_S2
                     if body["kind"] == "moon" and gm
                     else body["massUnits"])
@@ -506,12 +508,22 @@ def percentile(values, p):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Five-year Solar System ephemeris validation")
+    parser.add_argument(
+        "--massless-moons", action="store_true",
+        help="keep all moon trajectories but set every moon gravitational mass to zero",
+    )
+    args = parser.parse_args()
+    moon_gravity_enabled = not args.massless_moons
+
     payload = load_payload()
     moon_gm = load_moon_gm()
     total_steps, steps, times, outer_step_days = build_checkpoints()
     print(f"Five-year span: {EPOCH.isoformat()} -> {END.isoformat()}", flush=True)
-    print(f"64 bodies, no softening, eight KDK substeps (half previous substep dt), {total_steps:,} outer steps, "
-          f"{len(times)} checkpoints, {outer_step_days:.15g} day/outer step", flush=True)
+    moon_mode = "full moon gravity" if moon_gravity_enabled else "massless moons (no moon gravitational back-reaction)"
+    print(f"64 bodies, {moon_mode}, no softening, eight KDK substeps (half previous substep dt), "
+          f"{total_steps:,} outer steps, {len(times)} checkpoints, "
+          f"{outer_step_days:.15g} day/outer step", flush=True)
 
     references = fetch_all_references(payload, times)
     ref_file = OUTPUT / "reference_vectors.json"
@@ -519,7 +531,9 @@ def main():
         name: vectors for name, vectors in references.items()
     }, separators=(",", ":")), encoding="utf-8")
 
-    initial_path, checkpoints_path, binary, trajectory_path = write_inputs(payload, moon_gm, steps)
+    initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
+        payload, moon_gm, steps, moon_gravity_enabled=moon_gravity_enabled
+    )
     run_start = time.time()
     completed = subprocess.run(
         [str(binary), str(initial_path), str(checkpoints_path), str(trajectory_path)],
@@ -554,7 +568,8 @@ def main():
     initial_rows = by_sample[0]
     masses = {}
     for body in payload["bodies"]:
-        gm = moon_gm.get(body["name"], 0.0) if body["kind"] == "moon" else 0.0
+        gm = (moon_gm.get(body["name"], 0.0)
+              if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
         masses[body["name"]] = (
             gm * 8000000.0 / GM_SUN_KM3_S2
             if body["kind"] == "moon" and gm else body["massUnits"]
@@ -642,6 +657,8 @@ def main():
         "model": {
             "body_count": len(payload["bodies"]),
             "moon_count": sum(1 for b in payload["bodies"] if b["kind"] == "moon"),
+            "moon_gravity_enabled": moon_gravity_enabled,
+            "moon_mass_mode": "physical masses" if moon_gravity_enabled else "all moon masses set to zero; moons retained as test particles",
             "gravitational_softening": 0.0,
             "integrator": "KDK/leapfrog, exact simulator update order",
             "outer_dt_sim_units": OUTER_DT,
@@ -683,7 +700,7 @@ def main():
         "# Five-year Solar System validation",
         "",
         f"- Span: {payload['epochUTC']} to {times[-1].isoformat()} ({report['actual_simulated_days']:.6f} days)",
-        f"- Bodies: 64 total, 55 moons; gravitational softening = 0",
+        f"- Bodies: 64 total, 55 moons; moon gravity {'enabled' if moon_gravity_enabled else 'disabled (massless test particles)'}; gravitational softening = 0",
         f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
