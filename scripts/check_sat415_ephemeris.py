@@ -6,7 +6,7 @@ import json
 import math
 import tempfile
 
-SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/satellites/sat415.bsp"
+SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat415.bsp"
 LSK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
 MULTISAT = {
  "Janus": ([84368.87264,107549.99770,-64838.52541],
