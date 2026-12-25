@@ -161,7 +161,7 @@ def main() -> None:
                     raise RuntimeError(f"{name} GM does not match the SAT415 kernel metadata")
 
             index_text = Path("index.html").read_text(encoding="utf-8")
-            parent_match = re.search(r"var ORBIT_PARENT_BY_NAME=\\{([^}]*)\\};", index_text)
+            parent_match = re.search(r"var ORBIT_PARENT_BY_NAME=\{([^}]*)\};", index_text)
             if not parent_match:
                 raise RuntimeError("Could not locate ORBIT_PARENT_BY_NAME in index.html")
             parent_map = dict(re.findall(r'([A-Za-z]+):"([A-Za-z]+)"', parent_match.group(1)))
