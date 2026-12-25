@@ -34,13 +34,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Fetch common-epoch JPL Horizons vectors
+      - name: Install SPICE toolkit wrapper
+        run: python -m pip install spiceypy
+
+      - name: Fetch common-epoch JPL Horizons and SAT415 vectors
         run: python scripts/fetch_solar_system_ephemeris.py solar-system-ephemeris.js index.html
 
       - name: Validate Janus and Epimetheus against NAIF SAT415
-        run: |
-          python -m pip install spiceypy
-          python scripts/check_sat415_ephemeris.py solar-system-ephemeris.js
+        run: python scripts/check_sat415_ephemeris.py solar-system-ephemeris.js
 
       - name: Commit generated state vectors
         run: |

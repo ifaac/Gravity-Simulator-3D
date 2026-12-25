@@ -14,6 +14,7 @@ import csv
 import json
 import math
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -34,6 +35,10 @@ SECONDS_PER_SIM_UNIT = math.sqrt((AU_M / SIM_UNITS_PER_AU) ** 3 /
                                  (GM_SUN_M3_S2 / 8000000.0))
 VELOCITY_FACTOR = SIM_UNITS_PER_AU * SECONDS_PER_SIM_UNIT / 86400.0
 VISUAL_RADIUS_FACTOR = 20.0
+
+SAT415_SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat415.bsp"
+SAT415_LSK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
+SAT415_TARGETS = {"Janus": "610", "Epimetheus": "611"}
 
 # Horizons target IDs, standard gravitational parameters (km^3/s^2),
 # mean radii (km), display hue, and body class.
@@ -182,6 +187,57 @@ def fetch_vector(target: dict) -> tuple[dict, tuple[float, ...]]:
     raise RuntimeError(f"Horizons vector request failed for {target['name']} (ID {target['id']}): {last_error}")
 
 
+def fetch_sat415_satellite_states(states: dict[str, tuple[float, ...]]) -> None:
+    """Attach Janus and Epimetheus to the Horizons Saturn state using SAT415 relative vectors."""
+    import spiceypy as spice
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        spk = root / "sat415.bsp"
+        lsk = root / "naif0012.tls"
+        for url, path in ((SAT415_LSK_URL, lsk), (SAT415_SPK_URL, spk)):
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "Gravity-Simulator-3D SAT415 ephemeris"}
+            )
+            with urllib.request.urlopen(request, timeout=180) as response:
+                data = response.read()
+                if response.status != 200:
+                    raise RuntimeError(f"Could not download {url}: HTTP {response.status}")
+            path.write_bytes(data)
+            print(f"Downloaded {url} ({len(data):,} bytes)")
+
+        spice.furnsh(str(lsk))
+        spice.furnsh(str(spk))
+        try:
+            et = spice.utc2et("2026 DEC 24 14:24:55 UTC")
+            saturn_state = states["Saturn"]
+            for name, target in SAT415_TARGETS.items():
+                coverage = spice.cell_double(2000)
+                spice.spkcov(str(spk), int(target), coverage)
+                if not any(
+                    spice.wnfetd(coverage, i)[0] <= et <= spice.wnfetd(coverage, i)[1]
+                    for i in range(spice.wncard(coverage))
+                ):
+                    raise RuntimeError(f"SAT415 does not cover {name} at {EPOCH_UTC} UTC")
+
+                state, _ = spice.spkezr(target, et, "ECLIPJ2000", "NONE", "699")
+                relative_position_au = [float(v) / AU_KM for v in state[:3]]
+                relative_velocity_au_day = [
+                    float(v) * 86400.0 / AU_KM for v in state[3:]
+                ]
+                states[name] = tuple(
+                    saturn_state[i] + relative_position_au[i] for i in range(3)
+                ) + tuple(
+                    saturn_state[i + 3] + relative_velocity_au_day[i] for i in range(3)
+                )
+                print(
+                    f"Fetched {name} from NAIF SAT415 at {EPOCH_ISO}; "
+                    f"Saturn-relative position (km): {[round(float(v), 6) for v in state[:3]]}"
+                )
+        finally:
+            spice.kclear()
+
+
 def build_payload(states: dict[str, tuple[float, ...]]) -> dict:
     total_mass = sum(item["gm"] for item in TARGETS)
     com_position = [
@@ -233,7 +289,7 @@ def build_payload(states: dict[str, tuple[float, ...]]) -> dict:
         "epochGeneva": EPOCH_GENEVA,
         "center": "Solar System barycentre (500@0)",
         "referenceFrame": "J2000 ecliptic",
-        "source": "NASA/JPL Horizons vectors, geometric (no light-time correction)",
+        "source": "NASA/JPL Horizons geometric vectors; Janus and Epimetheus from NAIF SAT415 SPICE relative to Saturn",
         "positionUnits": "simulator units; 5000 per AU",
         "velocityUnits": "simulator units per G=1 time unit",
         "massUnits": "8,000,000 units per solar GM",
@@ -250,8 +306,9 @@ def main() -> None:
     output = Path(sys.argv[1] if len(sys.argv) > 1 else "solar-system-ephemeris.js")
     states: dict[str, tuple[float, ...]] = {}
     failures = []
+    targets_to_fetch = [item for item in TARGETS if item["name"] not in SAT415_TARGETS]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        futures = {pool.submit(fetch_vector, target): target for target in TARGETS}
+        futures = {pool.submit(fetch_vector, target): target for target in targets_to_fetch}
         for future in as_completed(futures):
             target = futures[future]
             try:
@@ -262,8 +319,14 @@ def main() -> None:
                 failures.append(str(exc))
     if failures:
         raise SystemExit("\n".join(failures))
+    if len(states) != len(targets_to_fetch):
+        raise SystemExit(
+            f"Expected {len(targets_to_fetch)} Horizons states, received {len(states)}"
+        )
+
+    fetch_sat415_satellite_states(states)
     if len(states) != len(TARGETS):
-        raise SystemExit(f"Expected {len(TARGETS)} bodies, received {len(states)}")
+        raise SystemExit(f"Expected {len(TARGETS)} total bodies, received {len(states)}")
 
     payload = build_payload(states)
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
