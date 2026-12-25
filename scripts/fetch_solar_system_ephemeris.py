@@ -83,13 +83,13 @@ TARGETS = [
     {"name": "Triton", "id": "801", "gm": 1427.6, "radius": 1353.4, "hue": 225, "kind": "moon"},
     {"name": "Thebe", "id": "514", "gm": 0.03015, "radius": 49.30, "hue": 200, "kind": "moon"},
     {"name": "Himalia", "id": "506", "gm": 0.15155, "radius": 85.00, "hue": 220, "kind": "moon"},
-    {"name": "Nereid", "id": "802", "gm": 0.0, "radius": 170.00, "hue": 240, "kind": "moon"},
+    {"name": "Nereid", "id": "802", "gm": 2.002290000000000, "radius": 170.00, "hue": 240, "kind": "moon", "massEstimated": True, "massEstimateNote": "NASA/NSSDC fact-sheet estimate: 0.3 × 10^20 kg."},
     {"name": "Larissa", "id": "807", "gm": 0.25484, "radius": 96.00, "hue": 210, "kind": "moon"},
     {"name": "Proteus", "id": "808", "gm": 2.58342, "radius": 208.00, "hue": 235, "kind": "moon"},
-    # Additional Jovian moons. Elara's JUP347 solution supplies no GM, so it is a test particle.
+    # Elara's mass is estimated from its adopted radius and an assumed bulk density of 1.0 g/cm^3.
     {"name": "Metis", "id": "516", "gm": 0.00250, "radius": 21.50, "hue": 205, "kind": "moon"},
     {"name": "Adrastea", "id": "515", "gm": 0.00014, "radius": 8.20, "hue": 210, "kind": "moon"},
-    {"name": "Elara", "id": "507", "gm": 0.0, "radius": 43.00, "hue": 220, "kind": "moon"},
+    {"name": "Elara", "id": "507", "gm": 0.02222796476569808, "radius": 43.00, "hue": 220, "kind": "moon", "massEstimated": True, "massEstimateNote": "Estimated from the model's adopted 43 km mean radius and assumed bulk density 1.0 g/cm³."},
     # Additional Saturnian moons. Four inner moons use the SAT415 SPK; Helene uses SAT441/Horizons.
     {"name": "Atlas", "id": "615", "gm": 0.0003706118176942448, "radius": 15.10, "hue": 45, "kind": "moon"},
     {"name": "Prometheus", "id": "616", "gm": 0.01070895671085887, "radius": 43.10, "hue": 42, "kind": "moon"},
@@ -107,15 +107,15 @@ TARGETS = [
     {"name": "Rosalind", "id": "713", "gm": 0.0117400937, "radius": 36.00, "hue": 194, "kind": "moon"},
     {"name": "Belinda", "id": "714", "gm": 0.0164921953, "radius": 45.00, "hue": 196, "kind": "moon"},
     {"name": "Puck", "id": "715", "gm": 0.1275, "radius": 81.00, "hue": 198, "kind": "moon"},
-    # No adopted dynamical GM for these irregular moons: integrate as test particles.
-    {"name": "Caliban", "id": "716", "gm": 0.0, "radius": 36.00, "hue": 205, "kind": "moon"},
-    {"name": "Sycorax", "id": "717", "gm": 0.0, "radius": 75.00, "hue": 210, "kind": "moon"},
-    # Neptune's inner moons use published JPL physical parameters; Hippocamp is a tracer.
+    # Caliban and Sycorax masses are estimated from adopted radii and an assumed bulk density of 1.0 g/cm^3.
+    {"name": "Caliban", "id": "716", "gm": 0.01304373104391324, "radius": 36.00, "hue": 205, "kind": "moon", "massEstimated": True, "massEstimateNote": "Estimated from the model's adopted 36 km mean radius and assumed bulk density 1.0 g/cm³."},
+    {"name": "Sycorax", "id": "717", "gm": 0.1179446166441808, "radius": 75.00, "hue": 210, "kind": "moon", "massEstimated": True, "massEstimateNote": "Estimated from the model's adopted 75 km mean radius and assumed bulk density 1.0 g/cm³."},
+    # Neptune's inner moons use published JPL physical parameters; Hippocamp uses the NASA/NSSDC fact-sheet mass estimate.
     {"name": "Naiad", "id": "803", "gm": 0.00853, "radius": 29.00, "hue": 220, "kind": "moon"},
     {"name": "Thalassa", "id": "804", "gm": 0.02359, "radius": 40.00, "hue": 222, "kind": "moon"},
     {"name": "Despina", "id": "805", "gm": 0.11673, "radius": 74.00, "hue": 224, "kind": "moon"},
     {"name": "Galatea", "id": "806", "gm": 0.18990, "radius": 79.00, "hue": 226, "kind": "moon"},
-    {"name": "Hippocamp", "id": "814", "gm": 0.0, "radius": 17.00, "hue": 230, "kind": "moon"},
+    {"name": "Hippocamp", "id": "814", "gm": 0.002002290000000000, "radius": 17.00, "hue": 230, "kind": "moon", "massEstimated": True, "massEstimateNote": "NASA/NSSDC fact-sheet estimate: 0.0003 × 10^20 kg."},
 ]
 
 # Ring-plane normals are expressed in the same J2000 ecliptic frame as
@@ -294,6 +294,8 @@ def build_payload(states: dict[str, tuple[float, ...]]) -> dict:
             "vz": (vz - com_velocity[2]) * VELOCITY_FACTOR,
             "visualRadius": item["radius"] * VISUAL_RADIUS_FACTOR * SIM_UNITS_PER_AU / AU_KM,
             "hue": item["hue"],
+            "massEstimated": bool(item.get("massEstimated", False)),
+            "massEstimateNote": item.get("massEstimateNote", ""),
         })
 
     rings = {}
@@ -319,7 +321,7 @@ def build_payload(states: dict[str, tuple[float, ...]]) -> dict:
         "epochGeneva": EPOCH_GENEVA,
         "center": "Solar System barycentre (500@0)",
         "referenceFrame": "J2000 ecliptic",
-        "source": "NASA/JPL Horizons geometric vectors; six Saturnian inner moons from NAIF SAT415 SPICE relative to Saturn; Uranian inner-moon GMs from French et al. (2024); bodies without published GM are massless tracers",
+        "source": "NASA/JPL Horizons geometric vectors; six Saturnian inner moons from NAIF SAT415 SPICE relative to Saturn; Uranian inner-moon GMs from French et al. (2024); estimated masses used for Nereid and Hippocamp from NASA/NSSDC fact-sheet values, and for Elara, Caliban and Sycorax from adopted radii with assumed bulk density 1.0 g/cm^3; estimated masses are flagged per body",
         "positionUnits": "simulator units; 5000 per AU",
         "velocityUnits": "simulator units per G=1 time unit",
         "massUnits": "8,000,000 units per solar GM",

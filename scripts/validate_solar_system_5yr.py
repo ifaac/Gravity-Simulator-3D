@@ -47,16 +47,18 @@ def load_payload():
     payload = json.loads(match.group(1))
     if payload.get("epochUTC") != "2026-12-24T14:24:55Z" or len(payload.get("bodies", [])) != 64:
         raise RuntimeError("Unexpected ephemeris epoch or body count")
+    moon_bodies = [body for body in payload["bodies"] if body["kind"] == "moon"]
+    invalid_moons = [
+        body["name"] for body in moon_bodies
+        if not math.isfinite(float(body.get("massUnits", 0.0)))
+        or float(body.get("massUnits", 0.0)) <= 0.0
+    ]
+    if len(moon_bodies) != 55 or invalid_moons:
+        raise RuntimeError(
+            "Every included moon must have a positive physical mass; "
+            f"found {len(moon_bodies)} moons with invalid masses: {invalid_moons}"
+        )
     return payload
-
-
-def load_moon_gm():
-    source = (ROOT / "index.html").read_text(encoding="utf-8")
-    match = re.search(r"var MOON_GM=(\{[^;]+\});", source)
-    if not match:
-        raise RuntimeError("Could not find simulator MOON_GM map")
-    return {name: float(value) for name, value in
-            re.findall(r"([A-Za-z]+):([0-9.eE+-]+)", match.group(1))}
 
 
 def build_checkpoints():
@@ -447,19 +449,15 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, moon_gm, steps, moon_gravity_enabled=True):
+def write_inputs(payload, steps, moon_gravity_enabled=True):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
-            gm = (moon_gm.get(body["name"], 0.0)
-                  if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
-            if body["kind"] == "moon":
-                mass = (gm * 8000000.0 / GM_SUN_KM3_S2
-                        if moon_gravity_enabled and gm
-                        else body["massUnits"] if moon_gravity_enabled
-                        else 0.0)
-            else:
-                mass = body["massUnits"]
+            mass = (
+                body["massUnits"]
+                if body["kind"] != "moon" or moon_gravity_enabled
+                else 0.0
+            )
             radius = body["visualRadius"] / (payload.get("visualRadiusFactor") or 20.0)
             values = [body["x"], body["y"], body["z"],
                       body["vx"], body["vy"], body["vz"], radius]
@@ -518,19 +516,15 @@ def percentile(values, p):
     return values[lo]*(hi-x) + values[hi]*(x-lo)
 
 
-def physical_mass_units(payload, moon_gm):
-    """Return each body's physical mass in simulator mass units."""
+def physical_mass_units(payload):
+    """Return physical masses from the single generated ephemeris source."""
     result = {}
     for body in payload["bodies"]:
-        if body["kind"] == "moon":
-            gm = moon_gm.get(body["name"], 0.0)
-            result[body["name"]] = (
-                gm * 8000000.0 / GM_SUN_KM3_S2 if gm else body["massUnits"]
-            )
-        else:
-            result[body["name"]] = body["massUnits"]
+        mass = float(body["massUnits"])
+        if body["kind"] == "moon" and (not math.isfinite(mass) or mass <= 0.0):
+            raise ValueError(f"Moon {body['name']} has no positive physical mass")
+        result[body["name"]] = mass
     return result
-
 
 def satellite_system_groups(payload, physical_masses):
     """Map each known massive satellite to its host using JPL satellite-ID prefixes."""
@@ -628,8 +622,7 @@ def main():
     moon_gravity_enabled = not (args.massless_moons or planetary_system_barycentres)
 
     payload = load_payload()
-    moon_gm = load_moon_gm()
-    physical_masses = physical_mass_units(payload, moon_gm)
+    physical_masses = physical_mass_units(payload)
     system_groups = (
         satellite_system_groups(payload, physical_masses)
         if compare_system_barycentres else {}
@@ -669,7 +662,7 @@ def main():
     }, separators=(",", ":")), encoding="utf-8")
 
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
-        payload, moon_gm, steps, moon_gravity_enabled=moon_gravity_enabled
+        payload, steps, moon_gravity_enabled=moon_gravity_enabled
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -703,19 +696,11 @@ def main():
     com_p = payload["comPositionAU"]
     com_v = payload["comVelocityAUPerDay"]
     initial_rows = by_sample[0]
-    masses = {}
-    for body in payload["bodies"]:
-        gm = (moon_gm.get(body["name"], 0.0)
-              if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
-        if body["kind"] == "moon":
-            masses[body["name"]] = (
-                gm * 8000000.0 / GM_SUN_KM3_S2
-                if moon_gravity_enabled and gm
-                else body["massUnits"] if moon_gravity_enabled
-                else 0.0
-            )
-        else:
-            masses[body["name"]] = body["massUnits"]
+    masses = physical_mass_units(payload)
+    if not moon_gravity_enabled:
+        for body in payload["bodies"]:
+            if body["kind"] == "moon":
+                masses[body["name"]] = 0.0
     energy0 = calculate_diagnostics(initial_rows, masses)
     energy_samples = []
     position_errors = {b["name"]: [] for b in payload["bodies"]}
@@ -812,11 +797,12 @@ def main():
         "model": {
             "body_count": len(payload["bodies"]),
             "moon_count": sum(1 for b in payload["bodies"] if b["kind"] == "moon"),
+            "estimated_moon_masses": {b["name"]: b.get("massEstimateNote", "") for b in payload["bodies"] if b["kind"] == "moon" and b.get("massEstimated")},
             "moon_gravity_enabled": moon_gravity_enabled,
             "moon_mass_mode": (
                 "massive moon GMs folded into host planet-system barycentre masses; moon bodies are massless tracers"
                 if planetary_system_barycentres else
-                "physical masses" if moon_gravity_enabled else
+                "ephemeris physical masses, including explicitly flagged estimates" if moon_gravity_enabled else
                 "all moon masses set to zero; moons retained as test particles"
             ),
             "planetary_system_barycentres": planetary_system_barycentres,
