@@ -592,6 +592,18 @@ def reference_satellite_system_barycentres(references, physical_masses, groups):
     return result
 
 
+def simulated_satellite_system_barycentre(sim, host, moon_names, physical_masses):
+    """Build one simulated planet+massive-moon barycentric state."""
+    members = [host] + moon_names
+    total_mass = math.fsum(physical_masses[name] for name in members)
+    return [
+        math.fsum(
+            physical_masses[name] * sim[name][axis] for name in members
+        ) / total_mass
+        for axis in range(6)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Five-year Solar System ephemeris validation")
     mode = parser.add_mutually_exclusive_group()
@@ -603,8 +615,16 @@ def main():
         "--planetary-system-barycentres", action="store_true",
         help="put each planet at its planet-plus-known-massive-moons barycentre, fold their masses into it, and retain moons as massless tracers",
     )
+    mode.add_argument(
+        "--compare-satellite-system-barycentres", action="store_true",
+        help="keep full moon gravity and compare simulated mass-weighted planetary-system barycentres with JPL system barycentres",
+    )
     args = parser.parse_args()
     planetary_system_barycentres = args.planetary_system_barycentres
+    compare_satellite_system_barycentres = args.compare_satellite_system_barycentres
+    compare_system_barycentres = (
+        planetary_system_barycentres or compare_satellite_system_barycentres
+    )
     moon_gravity_enabled = not (args.massless_moons or planetary_system_barycentres)
 
     payload = load_payload()
@@ -612,12 +632,14 @@ def main():
     physical_masses = physical_mass_units(payload, moon_gm)
     system_groups = (
         satellite_system_groups(payload, physical_masses)
-        if planetary_system_barycentres else {}
+        if compare_system_barycentres else {}
     )
     total_steps, steps, times, outer_step_days = build_checkpoints()
     print(f"Five-year span: {EPOCH.isoformat()} -> {END.isoformat()}", flush=True)
     if planetary_system_barycentres:
         moon_mode = "planetary-system barycentres; massive moon GMs folded into host bodies; moons retained as massless tracers"
+    elif compare_satellite_system_barycentres:
+        moon_mode = "full moon gravity; comparing simulated planetary-system barycentres"
     elif moon_gravity_enabled:
         moon_mode = "full moon gravity"
     else:
@@ -629,7 +651,7 @@ def main():
     references = fetch_all_references(payload, times)
     system_reference_states = (
         reference_satellite_system_barycentres(references, physical_masses, system_groups)
-        if planetary_system_barycentres else {}
+        if compare_system_barycentres else {}
     )
     if planetary_system_barycentres:
         payload = payload_at_satellite_system_barycentres(
@@ -707,13 +729,22 @@ def main():
         for name, state in sim.items():
             ref = (
                 system_reference_states[name][idx]
-                if planetary_system_barycentres and name in system_reference_states
+                if compare_system_barycentres and name in system_reference_states
                 else references[name][idx]
             )
-            model_p = [state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)]
+            comparison_state = state
+            if compare_satellite_system_barycentres and name in system_groups:
+                comparison_state = simulated_satellite_system_barycentre(
+                    sim, name, system_groups[name], physical_masses
+                )
+            model_p = [
+                comparison_state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)
+            ]
             delta_p = [(model_p[k]-ref[k])*AU_KM for k in range(3)]
             p_err = norm(delta_p)
-            model_v = [state[k+3]/VELOCITY_FACTOR + com_v[k] for k in range(3)]
+            model_v = [
+                comparison_state[k+3]/VELOCITY_FACTOR + com_v[k] for k in range(3)
+            ]
             delta_v = [(model_v[k]-ref[k+3])*AU_KM/86400.0 for k in range(3)]
             v_err = norm(delta_v)
             position_errors[name].append(p_err)
@@ -788,9 +819,10 @@ def main():
                 "all moon masses set to zero; moons retained as test particles"
             ),
             "planetary_system_barycentres": planetary_system_barycentres,
+            "full_mass_system_barycentre_comparison": compare_satellite_system_barycentres,
             "satellite_system_groups": system_groups,
             "planetary_reference_mode": (
-                "planet-plus-known-massive-moons barycentres" if planetary_system_barycentres
+                "planet-plus-known-massive-moons barycentres" if compare_system_barycentres
                 else "individual planet centres"
             ),
             "gravitational_softening": 0.0,
@@ -843,6 +875,7 @@ def main():
         f"- Bodies: 64 total, 55 moons; "
         + ("massive moon GMs folded into planet-system barycentres; moons are massless tracers"
            if planetary_system_barycentres else
+           "full moon gravity; measured system barycentres" if compare_satellite_system_barycentres else
            "moon gravity enabled" if moon_gravity_enabled else
            "moon gravity disabled (massless test particles)")
         + "; gravitational softening = 0",
@@ -871,7 +904,7 @@ def main():
     planet_rows.sort(key=lambda item: item[1]["position_error_km_final"], reverse=True)
     summary += [
         "",
-        "## Planet-by-planet accuracy (planet-system barycentres where satellite systems exist)" if planetary_system_barycentres
+        "## Planet-by-planet accuracy (planet-system barycentres where satellite systems exist)" if compare_system_barycentres
         else "## Planet-by-planet accuracy",
         "",
         "| Planet | Initial position error (km) | Final position error (km) | Maximum position error (km) | Day of maximum | Initial velocity error (km/s) | Final velocity error (km/s) |",
