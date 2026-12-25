@@ -38,7 +38,7 @@ VISUAL_RADIUS_FACTOR = 20.0
 
 SAT415_SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat415.bsp"
 SAT415_LSK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
-SAT415_TARGETS = {"Janus": "610", "Epimetheus": "611"}
+SAT415_TARGETS = {"Janus": "610", "Epimetheus": "611", "Atlas": "615", "Prometheus": "616", "Pandora": "617", "Pan": "618"}
 
 # Horizons target IDs, standard gravitational parameters (km^3/s^2),
 # mean radii (km), display hue, and body class.
@@ -86,6 +86,36 @@ TARGETS = [
     {"name": "Nereid", "id": "802", "gm": 0.0, "radius": 170.00, "hue": 240, "kind": "moon"},
     {"name": "Larissa", "id": "807", "gm": 0.25484, "radius": 96.00, "hue": 210, "kind": "moon"},
     {"name": "Proteus", "id": "808", "gm": 2.58342, "radius": 208.00, "hue": 235, "kind": "moon"},
+    # Additional Jovian moons. Elara's JUP347 solution supplies no GM, so it is a test particle.
+    {"name": "Metis", "id": "516", "gm": 0.00250, "radius": 21.50, "hue": 205, "kind": "moon"},
+    {"name": "Adrastea", "id": "515", "gm": 0.00014, "radius": 8.20, "hue": 210, "kind": "moon"},
+    {"name": "Elara", "id": "507", "gm": 0.0, "radius": 43.00, "hue": 220, "kind": "moon"},
+    # Additional Saturnian moons. Four inner moons use the SAT415 SPK; Helene uses SAT441/Horizons.
+    {"name": "Atlas", "id": "615", "gm": 0.0003706118176942448, "radius": 15.10, "hue": 45, "kind": "moon"},
+    {"name": "Prometheus", "id": "616", "gm": 0.01070895671085887, "radius": 43.10, "hue": 42, "kind": "moon"},
+    {"name": "Pandora", "id": "617", "gm": 0.009257606767398299, "radius": 40.60, "hue": 48, "kind": "moon"},
+    {"name": "Pan", "id": "618", "gm": 0.00028, "radius": 14.00, "hue": 50, "kind": "moon"},
+    {"name": "Helene", "id": "612", "gm": 0.00048, "radius": 18.00, "hue": 55, "kind": "moon"},
+    # Uranian inner-moon masses: French et al. (2024), converted from 10^16 kg with G.
+    {"name": "Cordelia", "id": "706", "gm": 0.0040579744, "radius": 21.00, "hue": 180, "kind": "moon"},
+    {"name": "Ophelia", "id": "707", "gm": 0.0023827251, "radius": 23.00, "hue": 182, "kind": "moon"},
+    {"name": "Bianca", "id": "708", "gm": 0.0042582034, "radius": 27.00, "hue": 184, "kind": "moon"},
+    {"name": "Cressida", "id": "709", "gm": 0.0122740377, "radius": 41.00, "hue": 186, "kind": "moon"},
+    {"name": "Desdemona", "id": "710", "gm": 0.0082561091, "radius": 35.00, "hue": 188, "kind": "moon"},
+    {"name": "Juliet", "id": "711", "gm": 0.0258362153, "radius": 53.00, "hue": 190, "kind": "moon"},
+    {"name": "Portia", "id": "712", "gm": 0.0778957553, "radius": 70.00, "hue": 192, "kind": "moon"},
+    {"name": "Rosalind", "id": "713", "gm": 0.0117400937, "radius": 36.00, "hue": 194, "kind": "moon"},
+    {"name": "Belinda", "id": "714", "gm": 0.0164921953, "radius": 45.00, "hue": 196, "kind": "moon"},
+    {"name": "Puck", "id": "715", "gm": 0.1275, "radius": 81.00, "hue": 198, "kind": "moon"},
+    # No adopted dynamical GM for these irregular moons: integrate as test particles.
+    {"name": "Caliban", "id": "716", "gm": 0.0, "radius": 36.00, "hue": 205, "kind": "moon"},
+    {"name": "Sycorax", "id": "717", "gm": 0.0, "radius": 75.00, "hue": 210, "kind": "moon"},
+    # Neptune's inner moons use published JPL physical parameters; Hippocamp is a tracer.
+    {"name": "Naiad", "id": "803", "gm": 0.00853, "radius": 29.00, "hue": 220, "kind": "moon"},
+    {"name": "Thalassa", "id": "804", "gm": 0.02359, "radius": 40.00, "hue": 222, "kind": "moon"},
+    {"name": "Despina", "id": "805", "gm": 0.11673, "radius": 74.00, "hue": 224, "kind": "moon"},
+    {"name": "Galatea", "id": "806", "gm": 0.18990, "radius": 79.00, "hue": 226, "kind": "moon"},
+    {"name": "Hippocamp", "id": "814", "gm": 0.0, "radius": 17.00, "hue": 230, "kind": "moon"},
 ]
 
 # Ring-plane normals are expressed in the same J2000 ecliptic frame as
@@ -289,7 +319,7 @@ def build_payload(states: dict[str, tuple[float, ...]]) -> dict:
         "epochGeneva": EPOCH_GENEVA,
         "center": "Solar System barycentre (500@0)",
         "referenceFrame": "J2000 ecliptic",
-        "source": "NASA/JPL Horizons geometric vectors; Janus and Epimetheus from NAIF SAT415 SPICE relative to Saturn",
+        "source": "NASA/JPL Horizons geometric vectors; six Saturnian inner moons from NAIF SAT415 SPICE relative to Saturn; Uranian inner-moon GMs from French et al. (2024); bodies without published GM are massless tracers",
         "positionUnits": "simulator units; 5000 per AU",
         "velocityUnits": "simulator units per G=1 time unit",
         "massUnits": "8,000,000 units per solar GM",

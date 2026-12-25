@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat415.bsp"
 LSK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
-TARGETS = {"Janus": "610", "Epimetheus": "611"}
+TARGETS = {"Janus": "610", "Epimetheus": "611", "Atlas": "615", "Prometheus": "616", "Pandora": "617", "Pan": "618"}
 
 AU_KM = 149597870.7
 SIM_UNITS_PER_AU = 5000.0
@@ -28,6 +28,18 @@ KM_S_PER_SIM_VELOCITY_UNIT = KM_PER_SIM_UNIT / SECONDS_PER_SIM_UNIT
 EXPECTED_GM = {
     "Janus": 0.1266171470048143,
     "Epimetheus": 0.03513573795476823,
+    "Atlas": 0.0003706118176942448,
+    "Prometheus": 0.01070895671085887,
+    "Pandora": 0.009257606767398299,
+    "Pan": 0.00028,
+}
+EXPECTED_PARENTS = {
+    "Metis": "Jupiter", "Adrastea": "Jupiter", "Elara": "Jupiter",
+    "Atlas": "Saturn", "Prometheus": "Saturn", "Pandora": "Saturn", "Pan": "Saturn", "Helene": "Saturn",
+    "Cordelia": "Uranus", "Ophelia": "Uranus", "Bianca": "Uranus", "Cressida": "Uranus",
+    "Desdemona": "Uranus", "Juliet": "Uranus", "Portia": "Uranus", "Rosalind": "Uranus",
+    "Belinda": "Uranus", "Puck": "Uranus", "Caliban": "Uranus", "Sycorax": "Uranus",
+    "Naiad": "Neptune", "Thalassa": "Neptune", "Despina": "Neptune", "Galatea": "Neptune", "Hippocamp": "Neptune",
 }
 POSITION_TOLERANCE_KM = 1.0
 VELOCITY_TOLERANCE_KM_S = 1.0e-3
@@ -66,8 +78,8 @@ def main() -> None:
     payload = load_payload(data_path)
     bodies = {body["name"]: body for body in payload["bodies"]}
 
-    if len(bodies) != 39:
-        raise RuntimeError(f"Expected 39 Solar System bodies after additions; found {len(bodies)}")
+    if len(bodies) != 64:
+        raise RuntimeError(f"Expected 64 Solar System bodies after additions; found {len(bodies)}")
     if "Saturn" not in bodies:
         raise RuntimeError("Generated ephemeris has no Saturn state")
     for name in TARGETS:
@@ -149,10 +161,13 @@ def main() -> None:
                     raise RuntimeError(f"{name} GM does not match the SAT415 kernel metadata")
 
             index_text = Path("index.html").read_text(encoding="utf-8")
-            for name in TARGETS:
-                if f'{name}:"Saturn"' not in index_text:
-                    raise RuntimeError(f"{name} is missing its Saturn orbital-period parent mapping")
-
+            parent_match = re.search(r"var ORBIT_PARENT_BY_NAME=\\{([^}]*)\\};", index_text)
+            if not parent_match:
+                raise RuntimeError("Could not locate ORBIT_PARENT_BY_NAME in index.html")
+            parent_map = dict(re.findall(r'([A-Za-z]+):"([A-Za-z]+)"', parent_match.group(1)))
+            for name, parent in EXPECTED_PARENTS.items():
+                if parent_map.get(name) != parent:
+                    raise RuntimeError(f"{name} must have {parent} as its orbital-period parent")
             print("SAT415 coverage, Horizons state vectors, GMs, and Saturn period mappings verified.")
         finally:
             spice.kclear()
