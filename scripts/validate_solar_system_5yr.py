@@ -72,35 +72,43 @@ def build_checkpoints():
 
 
 def request_horizons(target, times):
+    """Fetch one object's states at all checkpoints through the Horizons file API."""
+    import requests
+
     stamps = [dt.strftime("%Y-%b-%d %H:%M:%S.%f") for dt in times]
     tlist = " ".join("'" + stamp + "'" for stamp in stamps)
-    params = {
-        "format": "json",
-        "COMMAND": f"'{target['id']}'",
-        "OBJ_DATA": "'NO'",
-        "MAKE_EPHEM": "'YES'",
-        "EPHEM_TYPE": "'VECTORS'",
-        "CENTER": "'@0'",
-        "TLIST": tlist,
-        "TLIST_TYPE": "'CAL'",
-        "TIME_TYPE": "'UT'",
-        "TIME_DIGITS": "'FRACSEC'",
-        "OUT_UNITS": "'AU-D'",
-        "VEC_TABLE": "'2'",
-        "VEC_LABELS": "'NO'",
-        "REF_PLANE": "'ECLIPTIC'",
-        "VEC_CORR": "'NONE'",
-        "CSV_FORMAT": "'YES'",
-    }
-    url = HORIZONS_URL + "?" + urllib.parse.urlencode(params)
+    input_text = "\n".join([
+        "!$$SOF",
+        f"COMMAND='{target['id']}'",
+        "OBJ_DATA='NO'",
+        "MAKE_EPHEM='YES'",
+        "EPHEM_TYPE='VECTORS'",
+        "CENTER='@0'",
+        f"TLIST={tlist}",
+        "TLIST_TYPE='CAL'",
+        "TIME_TYPE='UT'",
+        "TIME_DIGITS='FRACSEC'",
+        "OUT_UNITS='AU-D'",
+        "VEC_TABLE='2'",
+        "VEC_LABELS='NO'",
+        "REF_PLANE='ECLIPTIC'",
+        "VEC_CORR='NONE'",
+        "CSV_FORMAT='YES'",
+        "",
+    ])
+    url = "https://ssd.jpl.nasa.gov/api/horizons_file.api"
     last_error = None
-    for attempt in range(5):
+    for attempt in range(6):
         try:
-            request = urllib.request.Request(
-                url, headers={"User-Agent": "Gravity-Simulator-3D/5-year-validation"}
+            response = requests.post(
+                url,
+                data={"format": "json"},
+                files={"input": ("horizons_input.txt", input_text, "text/plain")},
+                headers={"User-Agent": "Gravity-Simulator-3D/5-year-validation"},
+                timeout=(30, 180),
             )
-            with urllib.request.urlopen(request, timeout=120) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            response.raise_for_status()
+            payload = response.json()
             if payload.get("error"):
                 raise RuntimeError(payload["error"])
             result = payload.get("result", "")
@@ -119,7 +127,7 @@ def request_horizons(target, times):
                         pass
                 if len(numbers) >= 7:
                     values = numbers[-6:]
-                    if all(math.isfinite(v) for v in values):
+                    if all(math.isfinite(value) for value in values):
                         vectors.append(values)
             if len(vectors) != len(times):
                 raise RuntimeError(
@@ -129,12 +137,17 @@ def request_horizons(target, times):
             return target["name"], vectors
         except Exception as exc:  # noqa: BLE001
             last_error = exc
-            if attempt < 4:
-                delay = min(5 * (attempt + 1), 25)
-                print(f"Retry {target['name']} after API error: {exc}; sleep {delay}s", flush=True)
+            if attempt < 5:
+                delay = min(15 * (2 ** attempt), 120)
+                print(
+                    f"Retry {target['name']} after Horizons file-API error: {exc}; "
+                    f"sleep {delay}s",
+                    flush=True,
+                )
                 time.sleep(delay)
-    raise RuntimeError(f"Horizons failed for {target['name']} ({target['id']}): {last_error}")
-
+    raise RuntimeError(
+        f"Horizons file API failed for {target['name']} (ID {target['id']}): {last_error}"
+    )
 
 def download(url, path):
     request = urllib.request.Request(url, headers={"User-Agent": "Gravity-Simulator-3D 5-year validation"})
@@ -150,7 +163,7 @@ def fetch_all_references(payload, times):
     targets = [t for t in TARGETS if t["name"] not in SAT415_NAMES]
     references = {}
     print(f"Fetching Horizons vectors for {len(targets)} targets at {len(times)} epochs...", flush=True)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {pool.submit(request_horizons, target, times): target for target in targets}
         for future in as_completed(futures):
             name, vectors = future.result()
