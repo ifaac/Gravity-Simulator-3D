@@ -33,7 +33,7 @@ def main():
         download(SPK_URL,spk)
         spice.furnsh(str(lsk))
         spice.furnsh(str(spk))
-        et=spice.utc2et("2026-12-24T14:24:55 UTC")
+        et=spice.utc2et("2026 DEC 24 14:24:55 UTC")
         print("ET",et)
         for name,target in (("Janus","610"),("Epimetheus","611")):
             state,lt=spice.spkezr(target,et,"ECLIPJ2000","NONE","699")
