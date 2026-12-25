@@ -1,61 +1,162 @@
 #!/usr/bin/env python3
-"""Compare MULTI-SAT 2026 Janus/Epimetheus vectors with the NAIF SAT415 SPK."""
-from pathlib import Path
-from urllib.request import Request, urlopen
+"""Validate the common-epoch Horizons states for Janus and Epimetheus against NAIF SAT415."""
+from __future__ import annotations
+
 import json
 import math
+import re
+import sys
 import tempfile
+from pathlib import Path
+from urllib.request import Request, urlopen
 
 SPK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat415.bsp"
 LSK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
-MULTISAT = {
- "Janus": ([84368.87264,107549.99770,-64838.52541],
-           [-1135844.21348,719493.42704,-269850.34509]),
- "Epimetheus": ([-103418.00396,101867.87388,-44331.61210],
-                [-985238.31511,-797280.64128,512052.49501]),
+TARGETS = {"Janus": "610", "Epimetheus": "611"}
+
+AU_KM = 149597870.7
+SIM_UNITS_PER_AU = 5000.0
+GM_SUN_KM3_S2 = 132712440041.279419
+SECONDS_PER_SIM_UNIT = math.sqrt(
+    ((AU_KM * 1000.0) / SIM_UNITS_PER_AU) ** 3
+    / ((GM_SUN_KM3_S2 * 1.0e9) / 8000000.0)
+)
+KM_PER_SIM_UNIT = AU_KM / SIM_UNITS_PER_AU
+KM_S_PER_SIM_VELOCITY_UNIT = KM_PER_SIM_UNIT / SECONDS_PER_SIM_UNIT
+
+# Values recorded in the NAIF SAT415 kernel metadata (sat415.cmt).
+EXPECTED_GM = {
+    "Janus": 0.1266171470048143,
+    "Epimetheus": 0.03513573795476823,
 }
+POSITION_TOLERANCE_KM = 1.0
+VELOCITY_TOLERANCE_KM_S = 1.0e-3
 
-def download(url, path):
-    with urlopen(Request(url,headers={"User-Agent":"Gravity-Simulator-3D ephemeris research"}),timeout=120) as r:
-        data=r.read()
-        print("DOWNLOADED",url,"HTTP",r.status,"BYTES",len(data))
+
+def download(url: str, path: Path) -> None:
+    req = Request(url, headers={"User-Agent": "Gravity-Simulator-3D SAT415 validation"})
+    with urlopen(req, timeout=180) as response:
+        data = response.read()
+        if response.status != 200:
+            raise RuntimeError(f"Download failed: {url} HTTP {response.status}")
     path.write_bytes(data)
+    print(f"Downloaded {url} ({len(data):,} bytes)")
 
-def norm(v):
-    return math.sqrt(sum(x*x for x in v))
 
-def main():
+def load_payload(path: Path) -> dict:
+    source = path.read_text(encoding="utf-8")
+    match = re.search(
+        r"window\.SOLAR_SYSTEM_EPHEMERIS\s*=\s*(\{.*\});",
+        source,
+        flags=re.DOTALL,
+    )
+    if not match:
+        raise RuntimeError(f"Could not parse generated ephemeris from {path}")
+    return json.loads(match.group(1))
+
+
+def norm(values: list[float]) -> float:
+    return math.sqrt(sum(value * value for value in values))
+
+
+def main() -> None:
     import spiceypy as spice
-    with tempfile.TemporaryDirectory() as td:
-        root=Path(td)
-        spk=root/"sat415.bsp"; lsk=root/"naif0012.tls"
-        download(LSK_URL,lsk)
-        download(SPK_URL,spk)
+
+    data_path = Path(sys.argv[1] if len(sys.argv) > 1 else "solar-system-ephemeris.js")
+    payload = load_payload(data_path)
+    bodies = {body["name"]: body for body in payload["bodies"]}
+
+    if len(bodies) != 39:
+        raise RuntimeError(f"Expected 39 Solar System bodies after additions; found {len(bodies)}")
+    if "Saturn" not in bodies:
+        raise RuntimeError("Generated ephemeris has no Saturn state")
+    for name in TARGETS:
+        if name not in bodies:
+            raise RuntimeError(f"Generated ephemeris is missing {name}")
+
+    epoch_utc = payload["epochUTC"]
+    epoch_spice = epoch_utc.replace("T", " ").replace("Z", " UTC")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        spk = root / "sat415.bsp"
+        lsk = root / "naif0012.tls"
+        download(LSK_URL, lsk)
+        download(SPK_URL, spk)
+
         spice.furnsh(str(lsk))
         spice.furnsh(str(spk))
-        et=spice.utc2et("2026 DEC 24 14:24:55 UTC")
-        print("ET",et)
-        for name,target in (("Janus","610"),("Epimetheus","611")):
-            state,lt=spice.spkezr(target,et,"ECLIPJ2000","NONE","699")
-            pos=list(state[:3]); vel=list(state[3:])
-            mpos,mvel_day=MULTISAT[name]
-            mvel=[x/86400.0 for x in mvel_day]
-            dp=[pos[i]-mpos[i] for i in range(3)]
-            dv=[vel[i]-mvel[i] for i in range(3)]
-            print(json.dumps({
-              "name":name,
-              "SPICE_position_km":pos,
-              "SPICE_velocity_km_s":vel,
-              "MULTISAT_position_km":mpos,
-              "MULTISAT_velocity_km_s":mvel,
-              "position_difference_km":dp,
-              "position_difference_magnitude_km":norm(dp),
-              "velocity_difference_km_s":dv,
-              "velocity_difference_magnitude_km_s":norm(dv),
-              "SPICE_radius_km":norm(pos),
-              "MULTISAT_radius_km":norm(mpos),
-            }))
-        spice.kclear()
+        try:
+            et = spice.utc2et(epoch_spice)
+            saturn = bodies["Saturn"]
 
-if __name__=="__main__":
+            for name, target in TARGETS.items():
+                coverage = spice.cell_double(2000)
+                spice.spkcov(str(spk), int(target), coverage)
+                covered = any(
+                    spice.wnfetd(coverage, i)[0] <= et <= spice.wnfetd(coverage, i)[1]
+                    for i in range(spice.wncard(coverage))
+                )
+                if not covered:
+                    raise RuntimeError(f"SAT415 does not cover {name} at {epoch_utc}")
+
+                state, _ = spice.spkezr(target, et, "ECLIPJ2000", "NONE", "699")
+                spice_position = [float(v) for v in state[:3]]
+                spice_velocity = [float(v) for v in state[3:]]
+
+                body = bodies[name]
+                model_position = [
+                    (body[axis] - saturn[axis]) * KM_PER_SIM_UNIT
+                    for axis in ("x", "y", "z")
+                ]
+                model_velocity = [
+                    (body[axis] - saturn[axis]) * KM_S_PER_SIM_VELOCITY_UNIT
+                    for axis in ("vx", "vy", "vz")
+                ]
+
+                position_error = norm([
+                    model_position[i] - spice_position[i] for i in range(3)
+                ])
+                velocity_error = norm([
+                    model_velocity[i] - spice_velocity[i] for i in range(3)
+                ])
+                gm = body["massUnits"] * GM_SUN_KM3_S2 / 8000000.0
+
+                print(json.dumps({
+                    "name": name,
+                    "epochUTC": epoch_utc,
+                    "SPICE_position_km": spice_position,
+                    "Horizons_relative_position_km": model_position,
+                    "position_difference_km": position_error,
+                    "SPICE_velocity_km_s": spice_velocity,
+                    "Horizons_relative_velocity_km_s": model_velocity,
+                    "velocity_difference_km_s": velocity_error,
+                    "GM_km3_s2": gm,
+                    "SAT415_GM_km3_s2": EXPECTED_GM[name],
+                }))
+
+                if position_error > POSITION_TOLERANCE_KM:
+                    raise RuntimeError(
+                        f"{name} Horizons/SPICE position mismatch {position_error:.6f} km "
+                        f"(limit {POSITION_TOLERANCE_KM} km)"
+                    )
+                if velocity_error > VELOCITY_TOLERANCE_KM_S:
+                    raise RuntimeError(
+                        f"{name} Horizons/SPICE velocity mismatch {velocity_error:.9f} km/s "
+                        f"(limit {VELOCITY_TOLERANCE_KM_S} km/s)"
+                    )
+                if abs(gm - EXPECTED_GM[name]) > 1e-10:
+                    raise RuntimeError(f"{name} GM does not match the SAT415 kernel metadata")
+
+            index_text = Path("index.html").read_text(encoding="utf-8")
+            for name in TARGETS:
+                if f'{name}:"Saturn"' not in index_text:
+                    raise RuntimeError(f"{name} is missing its Saturn orbital-period parent mapping")
+
+            print("SAT415 coverage, Horizons state vectors, GMs, and Saturn period mappings verified.")
+        finally:
+            spice.kclear()
+
+
+if __name__ == "__main__":
     main()

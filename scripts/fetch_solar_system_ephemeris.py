@@ -66,6 +66,9 @@ TARGETS = [
     {"name": "Hyperion", "id": "607", "gm": 0.37, "radius": 135.0, "hue": 36, "kind": "moon"},
     {"name": "Iapetus", "id": "608", "gm": 120.5, "radius": 734.5, "hue": 42, "kind": "moon"},
     {"name": "Phoebe", "id": "609", "gm": 0.5532, "radius": 106.5, "hue": 38, "kind": "moon"},
+    # JPL NAIF SAT415 (SATORBINT), exact common-epoch vectors.
+    {"name": "Janus", "id": "610", "gm": 0.1266171470048143, "radius": 89.2, "hue": 48, "kind": "moon"},
+    {"name": "Epimetheus", "id": "611", "gm": 0.03513573795476823, "radius": 58.2, "hue": 52, "kind": "moon"},
 
     {"name": "Miranda", "id": "705", "gm": 4.4, "radius": 235.8, "hue": 180, "kind": "moon"},
     {"name": "Ariel", "id": "701", "gm": 86.4, "radius": 578.9, "hue": 185, "kind": "moon"},
