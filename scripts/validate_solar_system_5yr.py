@@ -518,25 +518,128 @@ def percentile(values, p):
     return values[lo]*(hi-x) + values[hi]*(x-lo)
 
 
+def physical_mass_units(payload, moon_gm):
+    """Return each body's physical mass in simulator mass units."""
+    result = {}
+    for body in payload["bodies"]:
+        if body["kind"] == "moon":
+            gm = moon_gm.get(body["name"], 0.0)
+            result[body["name"]] = (
+                gm * 8000000.0 / GM_SUN_KM3_S2 if gm else body["massUnits"]
+            )
+        else:
+            result[body["name"]] = body["massUnits"]
+    return result
+
+
+def satellite_system_groups(payload, physical_masses):
+    """Map each known massive satellite to its host using JPL satellite-ID prefixes."""
+    host_by_prefix = {
+        "3": "Earth",
+        "4": "Mars",
+        "5": "Jupiter",
+        "6": "Saturn",
+        "7": "Uranus",
+        "8": "Neptune",
+    }
+    target_ids = {target["name"]: str(target["id"]) for target in TARGETS}
+    groups = {}
+    for body in payload["bodies"]:
+        if body["kind"] != "moon" or physical_masses[body["name"]] <= 0.0:
+            continue
+        target_id = target_ids.get(body["name"], "")
+        host = host_by_prefix.get(target_id[:1])
+        if host:
+            groups.setdefault(host, []).append(body["name"])
+    return groups
+
+
+def payload_at_satellite_system_barycentres(payload, physical_masses, groups):
+    """Move each host body to its planet-plus-massive-moons barycentre."""
+    result = dict(payload)
+    result["bodies"] = [dict(body) for body in payload["bodies"]]
+    by_name = {body["name"]: body for body in result["bodies"]}
+    state_fields = ("x", "y", "z", "vx", "vy", "vz")
+    for host, moon_names in groups.items():
+        members = [host] + moon_names
+        total_mass = math.fsum(physical_masses[name] for name in members)
+        if total_mass <= 0.0:
+            raise RuntimeError(f"Non-positive mass for {host} satellite system")
+        for field in state_fields:
+            by_name[host][field] = math.fsum(
+                physical_masses[name] * by_name[name][field] for name in members
+            ) / total_mass
+        by_name[host]["massUnits"] = total_mass
+    return result
+
+
+def reference_satellite_system_barycentres(references, physical_masses, groups):
+    """Build JPL-referenced planet+massive-moon barycentric states at every checkpoint."""
+    result = {}
+    for host, moon_names in groups.items():
+        members = [host] + moon_names
+        total_mass = math.fsum(physical_masses[name] for name in members)
+        states = []
+        for sample_index in range(len(references[host])):
+            states.append([
+                math.fsum(
+                    physical_masses[name] * references[name][sample_index][axis]
+                    for name in members
+                ) / total_mass
+                for axis in range(6)
+            ])
+        result[host] = states
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Five-year Solar System ephemeris validation")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--massless-moons", action="store_true",
         help="keep all moon trajectories but set every moon gravitational mass to zero",
     )
+    mode.add_argument(
+        "--planetary-system-barycentres", action="store_true",
+        help="put each planet at its planet-plus-known-massive-moons barycentre, fold their masses into it, and retain moons as massless tracers",
+    )
     args = parser.parse_args()
-    moon_gravity_enabled = not args.massless_moons
+    planetary_system_barycentres = args.planetary_system_barycentres
+    moon_gravity_enabled = not (args.massless_moons or planetary_system_barycentres)
 
     payload = load_payload()
     moon_gm = load_moon_gm()
+    physical_masses = physical_mass_units(payload, moon_gm)
+    system_groups = (
+        satellite_system_groups(payload, physical_masses)
+        if planetary_system_barycentres else {}
+    )
     total_steps, steps, times, outer_step_days = build_checkpoints()
     print(f"Five-year span: {EPOCH.isoformat()} -> {END.isoformat()}", flush=True)
-    moon_mode = "full moon gravity" if moon_gravity_enabled else "massless moons (no moon gravitational back-reaction)"
+    if planetary_system_barycentres:
+        moon_mode = "planetary-system barycentres; massive moon GMs folded into host bodies; moons retained as massless tracers"
+    elif moon_gravity_enabled:
+        moon_mode = "full moon gravity"
+    else:
+        moon_mode = "massless moons (no moon gravitational back-reaction)"
     print(f"64 bodies, {moon_mode}, no softening, eight KDK substeps (half previous substep dt), "
           f"{total_steps:,} outer steps, {len(times)} checkpoints, "
           f"{outer_step_days:.15g} day/outer step", flush=True)
 
     references = fetch_all_references(payload, times)
+    system_reference_states = (
+        reference_satellite_system_barycentres(references, physical_masses, system_groups)
+        if planetary_system_barycentres else {}
+    )
+    if planetary_system_barycentres:
+        payload = payload_at_satellite_system_barycentres(
+            payload, physical_masses, system_groups
+        )
+        print(
+            "Planetary-system barycentre groups: "
+            + "; ".join(f"{host} ({len(moons)} massive moons)" for host, moons in system_groups.items()),
+            flush=True,
+        )
     ref_file = OUTPUT / "reference_vectors.json"
     ref_file.write_text(json.dumps({
         name: vectors for name, vectors in references.items()
@@ -602,7 +705,11 @@ def main():
         day = step * OUTER_DT * sim_days_per_unit
         p_offset = [com_p[k] + com_v[k]*day for k in range(3)]
         for name, state in sim.items():
-            ref = references[name][idx]
+            ref = (
+                system_reference_states[name][idx]
+                if planetary_system_barycentres and name in system_reference_states
+                else references[name][idx]
+            )
             model_p = [state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)]
             delta_p = [(model_p[k]-ref[k])*AU_KM for k in range(3)]
             p_err = norm(delta_p)
@@ -674,7 +781,18 @@ def main():
             "body_count": len(payload["bodies"]),
             "moon_count": sum(1 for b in payload["bodies"] if b["kind"] == "moon"),
             "moon_gravity_enabled": moon_gravity_enabled,
-            "moon_mass_mode": "physical masses" if moon_gravity_enabled else "all moon masses set to zero; moons retained as test particles",
+            "moon_mass_mode": (
+                "massive moon GMs folded into host planet-system barycentre masses; moon bodies are massless tracers"
+                if planetary_system_barycentres else
+                "physical masses" if moon_gravity_enabled else
+                "all moon masses set to zero; moons retained as test particles"
+            ),
+            "planetary_system_barycentres": planetary_system_barycentres,
+            "satellite_system_groups": system_groups,
+            "planetary_reference_mode": (
+                "planet-plus-known-massive-moons barycentres" if planetary_system_barycentres
+                else "individual planet centres"
+            ),
             "gravitational_softening": 0.0,
             "integrator": "KDK/leapfrog, exact simulator update order",
             "outer_dt_sim_units": OUTER_DT,
@@ -722,7 +840,12 @@ def main():
         "# Five-year Solar System validation",
         "",
         f"- Span: {payload['epochUTC']} to {times[-1].isoformat()} ({report['actual_simulated_days']:.6f} days)",
-        f"- Bodies: 64 total, 55 moons; moon gravity {'enabled' if moon_gravity_enabled else 'disabled (massless test particles)'}; gravitational softening = 0",
+        f"- Bodies: 64 total, 55 moons; "
+        + ("massive moon GMs folded into planet-system barycentres; moons are massless tracers"
+           if planetary_system_barycentres else
+           "moon gravity enabled" if moon_gravity_enabled else
+           "moon gravity disabled (massless test particles)")
+        + "; gravitational softening = 0",
         f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
@@ -748,7 +871,8 @@ def main():
     planet_rows.sort(key=lambda item: item[1]["position_error_km_final"], reverse=True)
     summary += [
         "",
-        "## Planet-by-planet accuracy",
+        "## Planet-by-planet accuracy (planet-system barycentres where satellite systems exist)" if planetary_system_barycentres
+        else "## Planet-by-planet accuracy",
         "",
         "| Planet | Initial position error (km) | Final position error (km) | Maximum position error (km) | Day of maximum | Initial velocity error (km/s) | Final velocity error (km/s) |",
         "|---|---:|---:|---:|---:|---:|---:|",
