@@ -37,6 +37,14 @@ canvas.grabbing,canvas.place{cursor:none}
 #handCursor.closed .hand-closed{display:block}
 #hud{position:absolute;left:12px;top:12px;z-index:4;padding:6px 10px;border:1px solid var(--line);background:var(--panel);border-radius:6px;font-variant-numeric:tabular-nums;color:var(--mute);pointer-events:none;max-width:calc(100% - 24px)}
 #simClock{display:none;position:absolute;right:12px;top:12px;z-index:4;padding:8px 12px;border:1px solid rgba(115,234,255,.72);border-radius:8px;background:rgba(7,9,28,.92);color:#f4f7ff;font:600 12px/1.45 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.02em;white-space:nowrap;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.32)}
+#moonTierControls{display:none;position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:6;align-items:center;gap:6px;padding:7px 9px;border:1px solid rgba(115,234,255,.58);border-radius:9px;background:rgba(7,9,28,.9);box-shadow:0 5px 22px rgba(0,0,0,.38);backdrop-filter:blur(8px);white-space:nowrap;color:#dce5f7;font:600 10px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:.07em}
+#moonTierControls span{padding:0 4px 0 2px}
+#moonTierControls button{min-height:30px;padding:4px 12px;border:1px solid rgba(135,154,199,.48);border-radius:6px;background:rgba(35,45,78,.92);color:#edf4ff;font:600 12px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:0;cursor:pointer}
+#moonTierControls button:hover{border-color:#75eaff;color:#fff}
+#moonTierControls button.active{border-color:#75eaff;background:linear-gradient(115deg,#315eaa,#277e9b);color:#fff;box-shadow:0 0 14px rgba(85,218,255,.24)}
+#moonTierControls button:focus-visible{outline:2px solid #75eaff;outline-offset:2px}
+@media(max-width:480px){#moonTierControls{bottom:8px;gap:4px;padding:5px 6px;width:calc(100% - 16px);justify-content:center}#moonTierControls span{font-size:9px;padding-right:2px}#moonTierControls button{flex:1;padding:4px 7px}}
+
 #hud b{color:var(--ink);font-weight:600}
 aside{width:320px;flex:none;overflow-y:auto;background:var(--panel);border-left:1px solid var(--line);padding:14px}
 h1{font-size:17px;margin:0 0 2px;letter-spacing:.01em}
@@ -143,7 +151,12 @@ aside::-webkit-scrollbar-thumb{background:linear-gradient(#e85bc6,#8862ff,#4bd7e
 <canvas id="c" aria-label="Gravity simulation"></canvas><div id="handCursor" aria-hidden="true">
 <svg class="hand-open" viewBox="0 0 48 48"><path d="M15 26V10a3 3 0 0 1 6 0v12V7a3 3 0 0 1 6 0v15V9a3 3 0 0 1 6 0v17l2-5a3 3 0 0 1 5 2l-4 14c-1.2 4.2-4.1 7-9 7h-5c-3.1 0-5.8-1.5-7.5-4.1L8 30a3 3 0 0 1 5-3l2 2z" fill="#f3f7ff" stroke="#1b2b4a" stroke-width="1.8" stroke-linejoin="round"/></svg>
 <svg class="hand-closed" viewBox="0 0 48 48"><path d="M10 23a3 3 0 0 1 4-2l3 2v-8a3 3 0 0 1 6 0v6-9a3 3 0 0 1 6 0v9-7a3 3 0 0 1 6 0v11l1-3a3 3 0 0 1 6 2l-3 10c-1.2 4.1-4.4 6.5-8.8 6.5h-7.5c-3.2 0-5.9-1.4-7.8-4l-6-8a3 3 0 0 1 2.1-5z" fill="#f3f7ff" stroke="#1b2b4a" stroke-width="1.8" stroke-linejoin="round"/></svg>
-</div><div id="hud"></div><div id="simClock" aria-live="off"></div></div>
+</div><div id="hud"></div><div id="simClock" aria-live="off"></div><div id="moonTierControls" role="group" aria-label="Solar System moon detail" style="display:none">
+<span>MOON DETAIL</span>
+<button id="moonTierLight" type="button" title="20 moons · about 80% fewer pair interactions than Heavy" aria-pressed="false">Light</button>
+<button id="moonTierMedium" type="button" title="40 moons · about 42% fewer pair interactions than Heavy" aria-pressed="false">Medium</button>
+<button id="moonTierHeavy" type="button" title="All 55 moons" aria-pressed="true" class="active">Heavy</button>
+</div></div>
 <aside>
 <h1>Gravity Simulator 3D</h1>
 <p class="sub">A real-time, three-dimensional Newtonian N-body model. Every body gravitationally influences every other body along all three spatial axes.</p>
@@ -238,6 +251,8 @@ var bodies=[],t=0,sel=null,running=true,accOK=false,uid=0,colorIndex=0,currentPr
 var SUN_EARTH_MOON_PRESET="Sun – Earth – Moon (23 Dec 2026)";
 var SUN_EARTH_MOON_EPOCH_UTC_MS=Date.UTC(2026,11,22,22,32,24);
 var SOLAR_SYSTEM_PRESET="Solar System (24 Dec 2026)";
+var SOLAR_SYSTEM_MOON_TIERS = {"Light":["Moon","Phobos","Deimos","Io","Europa","Ganymede","Callisto","Mimas","Enceladus","Tethys","Dione","Rhea","Titan","Iapetus","Miranda","Ariel","Umbriel","Titania","Oberon","Triton"],"Medium":["Moon","Phobos","Deimos","Io","Europa","Ganymede","Callisto","Mimas","Enceladus","Tethys","Dione","Rhea","Titan","Iapetus","Miranda","Ariel","Umbriel","Titania","Oberon","Triton","Amalthea","Thebe","Himalia","Elara","Hyperion","Phoebe","Janus","Epimetheus","Atlas","Prometheus","Pandora","Pan","Helene","Portia","Puck","Nereid","Larissa","Proteus","Despina","Galatea"],"Heavy":null};
+var solarMoonTier="Heavy";
 var SOLAR_SYSTEM_EPOCH_UTC_MS=Date.UTC(2026,11,24,14,24,55);
 function isPhysicalPreset(){return currentPreset===SUN_EARTH_MOON_PRESET||currentPreset===SOLAR_SYSTEM_PRESET}
 // Solar GM from JPL DE440; defines the physical duration of one G=1 time unit.
@@ -255,7 +270,9 @@ var MOON_GM={Moon:4902.800,Phobos:0.0007087,Deimos:0.0000962,Amalthea:0.16456,Io
 function solarSystemBodies(){
   var ep=window.SOLAR_SYSTEM_EPHEMERIS;
   if(!ep||ep.epochUTC!=="2026-12-24T14:24:55Z"||!Array.isArray(ep.bodies))throw new Error("Solar System ephemeris data is not available yet. The JPL Horizons build must finish first.");
-  var k=2/ep.visualRadiusFactor,moons=0,a=ep.bodies.map(function(q){var b=mk(q.name,q.kind==="moon"&&MOON_GM[q.name]?MOON_GM[q.name]*8000000/1.32712440041279419e11:q.massUnits,q.x,q.y,q.vx,q.vy,q.hue,q.z,q.vz,q.visualRadius*k);b.hue=q.hue;b.solidRadius=q.visualRadius/(ep.visualRadiusFactor||20);if(q.kind==="planet")b.planet=true;if(q.kind==="star")b.star=true;if(q.kind==="moon"){b.moon=true;b.hue=[0,120,300,60,165,270,330,90][moons++%8]}return b});
+  var selectedMoons=SOLAR_SYSTEM_MOON_TIERS[solarMoonTier];
+  var sourceBodies=selectedMoons?ep.bodies.filter(function(q){return q.kind!=="moon"||selectedMoons.indexOf(q.name)!==-1}):ep.bodies;
+  var k=2/ep.visualRadiusFactor,moons=0,a=sourceBodies.map(function(q){var b=mk(q.name,q.kind==="moon"&&MOON_GM[q.name]?MOON_GM[q.name]*8000000/1.32712440041279419e11:q.massUnits,q.x,q.y,q.vx,q.vy,q.hue,q.z,q.vz,q.visualRadius*k);b.hue=q.hue;b.solidRadius=q.visualRadius/(ep.visualRadiusFactor||20);if(q.kind==="planet")b.planet=true;if(q.kind==="star")b.star=true;if(q.kind==="moon"){b.moon=true;b.hue=[0,120,300,60,165,270,330,90][moons++%8]}return b});
   a.forEach(function(b){var r=ep.rings&&ep.rings[b.name];if(r)b.ring={inner:r.inner*k,outer:r.outer*k,normal:r.normal,color:r.color}});
   return a;
 }
@@ -280,7 +297,22 @@ var presets={
 if(!window.SOLAR_SYSTEM_EPHEMERIS||!Array.isArray(window.SOLAR_SYSTEM_EPHEMERIS.bodies)||!window.SOLAR_SYSTEM_EPHEMERIS.bodies.length)delete presets[SOLAR_SYSTEM_PRESET];
 var pre=$("preset");Object.keys(presets).forEach(function(k){var o=document.createElement("option");o.textContent="Preset: "+k;o.value=k;pre.appendChild(o)});
 
-function load(k){currentPreset=k;colorIndex=0;bodies=presets[k]();t=0;sel=null;followed=null;accOK=false;$('follow').value='none';followOffset={x:0,y:0,z:0};view.cx=0;view.cy=0;view.cz=0;backgroundPanX=0;backgroundPanY=0;camera.yaw=-25;camera.pitch=60;camera.roll=0;recordTrailSamples();syncCameraUI();fit();clearForm();info()}
+function syncMoonTierControls(){
+  var visible=currentPreset===SOLAR_SYSTEM_PRESET,box=$("moonTierControls");
+  if(!box)return;
+  box.style.display=visible?"flex":"none";
+  ["Light","Medium","Heavy"].forEach(function(tier){
+    var button=$("moonTier"+tier),active=solarMoonTier===tier;
+    button.classList.toggle("active",active);
+    button.setAttribute("aria-pressed",active?"true":"false");
+  });
+}
+function chooseSolarMoonTier(tier){
+  if(currentPreset!==SOLAR_SYSTEM_PRESET||!Object.prototype.hasOwnProperty.call(SOLAR_SYSTEM_MOON_TIERS,tier)||solarMoonTier===tier)return;
+  solarMoonTier=tier;
+  load(SOLAR_SYSTEM_PRESET);
+}
+function load(k){currentPreset=k;colorIndex=0;bodies=presets[k]();t=0;sel=null;followed=null;accOK=false;$('follow').value='none';followOffset={x:0,y:0,z:0};view.cx=0;view.cy=0;view.cz=0;backgroundPanX=0;backgroundPanY=0;camera.yaw=-25;camera.pitch=60;camera.roll=0;recordTrailSamples();syncCameraUI();fit();clearForm();info();syncMoonTierControls()}
 pre.onchange=function(){load(pre.value)};
 
 /* ---------- physics ---------- */
@@ -1097,6 +1129,9 @@ cv.addEventListener("pointerup",up);cv.addEventListener("pointercancel",function
 cv.addEventListener("wheel",function(e){e.preventDefault();var p=pos(e);zoomAt(p[0],p[1],Math.exp(-e.deltaY*0.0015))},{passive:false});
 
 function addBody(x,y,z,vx,vy,vz){var m=Math.max(+$("m").value||1,0.01),b=mk($("name").value||"Body "+(uid+1),m,x,y,vx,vy,null,z,vz);bodies.push(b);var c=com();b.tr=[[x,y,z,c.x,c.y,c.z]];sel=b;accOK=false;if($("follow").value==="sel"){followOffset={x:0,y:0,z:0};view.cx=b.x;view.cy=b.y;view.cz=b.z}fillForm();info()}
+$("moonTierLight").onclick=function(){chooseSolarMoonTier("Light")};
+$("moonTierMedium").onclick=function(){chooseSolarMoonTier("Medium")};
+$("moonTierHeavy").onclick=function(){chooseSolarMoonTier("Heavy")};
 $("readme").onclick=function(){$("readmeDialog").showModal()};
 $("closeReadme").onclick=function(){$("readmeDialog").close()};
 $("readmeDialog").addEventListener("click",function(e){if(e.target===$("readmeDialog"))$("readmeDialog").close()});
