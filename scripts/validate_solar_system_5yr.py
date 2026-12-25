@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""Five-year, zero-softening Solar System integration vs JPL Horizons / NAIF SAT415."""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import median
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from fetch_solar_system_ephemeris import (  # noqa: E402
+    TARGETS, SAT415_TARGETS, SAT415_SPK_URL, SAT415_LSK_URL,
+    AU_KM, SIM_UNITS_PER_AU, GM_SUN_KM3_S2, SECONDS_PER_SIM_UNIT,
+    VELOCITY_FACTOR,
+)
+
+EPOCH = datetime(2026, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
+END = datetime(2031, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
+OUTER_DT = 0.01
+SUBSTEPS = 4
+SAMPLE_STRIDE = 6451
+HORIZONS_URL = "https://ssd.jpl.nasa.gov/api/horizons.api"
+SAT415_NAMES = set(SAT415_TARGETS)
+OUTPUT = ROOT / "validation-output"
+OUTPUT.mkdir(exist_ok=True)
+
+
+def load_payload():
+    source = (ROOT / "solar-system-ephemeris.js").read_text(encoding="utf-8")
+    match = re.search(r"window\.SOLAR_SYSTEM_EPHEMERIS\s*=\s*(\{.*\});", source, re.S)
+    if not match:
+        raise RuntimeError("Could not parse solar-system-ephemeris.js")
+    payload = json.loads(match.group(1))
+    if payload.get("epochUTC") != "2026-12-24T14:24:55Z" or len(payload.get("bodies", [])) != 64:
+        raise RuntimeError("Unexpected ephemeris epoch or body count")
+    return payload
+
+
+def load_moon_gm():
+    source = (ROOT / "index.html").read_text(encoding="utf-8")
+    match = re.search(r"var MOON_GM=(\{[^;]+\});", source)
+    if not match:
+        raise RuntimeError("Could not find simulator MOON_GM map")
+    return {name: float(value) for name, value in
+            re.findall(r"([A-Za-z]+):([0-9.eE+-]+)", match.group(1))}
+
+
+def build_checkpoints():
+    sim_days_per_unit = SECONDS_PER_SIM_UNIT / 86400.0
+    outer_step_days = OUTER_DT * sim_days_per_unit
+    duration = (END - EPOCH).total_seconds() / 86400.0
+    total_steps = int(round(duration / outer_step_days))
+    steps = list(range(0, total_steps + 1, SAMPLE_STRIDE))
+    if steps[-1] != total_steps:
+        steps.append(total_steps)
+    times = [EPOCH + timedelta(seconds=step * OUTER_DT * SECONDS_PER_SIM_UNIT)
+             for step in steps]
+    return total_steps, steps, times, outer_step_days
+
+
+def request_horizons(target, times):
+    stamps = [dt.strftime("%Y-%b-%d %H:%M:%S.%f") for dt in times]
+    tlist = " ".join("'" + stamp + "'" for stamp in stamps)
+    params = {
+        "format": "json",
+        "COMMAND": f"'{target['id']}'",
+        "OBJ_DATA": "'NO'",
+        "MAKE_EPHEM": "'YES'",
+        "EPHEM_TYPE": "'VECTORS'",
+        "CENTER": "'@0'",
+        "TLIST": tlist,
+        "TLIST_TYPE": "'CAL'",
+        "TIME_TYPE": "'UT'",
+        "TIME_DIGITS": "'FRACSEC'",
+        "OUT_UNITS": "'AU-D'",
+        "VEC_TABLE": "'2'",
+        "VEC_LABELS": "'NO'",
+        "REF_PLANE": "'ECLIPTIC'",
+        "VEC_CORR": "'NONE'",
+        "CSV_FORMAT": "'YES'",
+    }
+    url = HORIZONS_URL + "?" + urllib.parse.urlencode(params)
+    last_error = None
+    for attempt in range(5):
+        try:
+            request = urllib.request.Request(
+                url, headers={"User-Agent": "Gravity-Simulator-3D/5-year-validation"}
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            if payload.get("error"):
+                raise RuntimeError(payload["error"])
+            result = payload.get("result", "")
+            if "$$SOE" not in result or "$$EOE" not in result:
+                raise RuntimeError(result[:1800] or json.dumps(payload)[:1800])
+            block = result.split("$$SOE", 1)[1].split("$$EOE", 1)[0].strip()
+            vectors = []
+            for row in csv.reader(line for line in block.splitlines() if line.strip()):
+                if not row:
+                    continue
+                numbers = []
+                for field in row:
+                    try:
+                        numbers.append(float(field.strip().replace("D", "E")))
+                    except ValueError:
+                        pass
+                if len(numbers) >= 7:
+                    values = numbers[-6:]
+                    if all(math.isfinite(v) for v in values):
+                        vectors.append(values)
+            if len(vectors) != len(times):
+                raise RuntimeError(
+                    f"{target['name']}: got {len(vectors)} vector rows, expected {len(times)}; "
+                    + block[:600]
+                )
+            return target["name"], vectors
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt < 4:
+                delay = min(5 * (attempt + 1), 25)
+                print(f"Retry {target['name']} after API error: {exc}; sleep {delay}s", flush=True)
+                time.sleep(delay)
+    raise RuntimeError(f"Horizons failed for {target['name']} ({target['id']}): {last_error}")
+
+
+def download(url, path):
+    request = urllib.request.Request(url, headers={"User-Agent": "Gravity-Simulator-3D 5-year validation"})
+    with urllib.request.urlopen(request, timeout=240) as response:
+        data = response.read()
+        if response.status != 200:
+            raise RuntimeError(f"Download failed: {url} HTTP {response.status}")
+    path.write_bytes(data)
+    print(f"Downloaded {path.name}: {len(data):,} bytes", flush=True)
+
+
+def fetch_all_references(payload, times):
+    targets = [t for t in TARGETS if t["name"] not in SAT415_NAMES]
+    references = {}
+    print(f"Fetching Horizons vectors for {len(targets)} targets at {len(times)} epochs...", flush=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(request_horizons, target, times): target for target in targets}
+        for future in as_completed(futures):
+            name, vectors = future.result()
+            references[name] = vectors
+            print(f"Horizons: {name} ({len(vectors)} epochs)", flush=True)
+
+    saturn = references["Saturn"]
+    spice_dir = OUTPUT / "spice"
+    spice_dir.mkdir(exist_ok=True)
+    spk = spice_dir / "sat415.bsp"
+    lsk = spice_dir / "naif0012.tls"
+    if not spk.exists():
+        download(SAT415_SPK_URL, spk)
+    if not lsk.exists():
+        download(SAT415_LSK_URL, lsk)
+
+    import spiceypy as spice
+    spice.furnsh(str(lsk))
+    spice.furnsh(str(spk))
+    try:
+        for name, target_id in SAT415_TARGETS.items():
+            coverage = spice.cell_double(2000)
+            spice.spkcov(str(spk), int(target_id), coverage)
+            states = []
+            for i, dt in enumerate(times):
+                utc = dt.strftime("%Y %b %d %H:%M:%S.%f UTC")
+                et = spice.utc2et(utc)
+                covered = any(
+                    spice.wnfetd(coverage, j)[0] <= et <= spice.wnfetd(coverage, j)[1]
+                    for j in range(spice.wncard(coverage))
+                )
+                if not covered:
+                    raise RuntimeError(f"SAT415 coverage does not include {name} at {utc}")
+                state, _ = spice.spkezr(str(target_id), et, "ECLIPJ2000", "NONE", "699")
+                sat = saturn[i]
+                states.append([
+                    sat[0] + float(state[0]) / AU_KM,
+                    sat[1] + float(state[1]) / AU_KM,
+                    sat[2] + float(state[2]) / AU_KM,
+                    sat[3] + float(state[3]) * 86400.0 / AU_KM,
+                    sat[4] + float(state[4]) * 86400.0 / AU_KM,
+                    sat[5] + float(state[5]) * 86400.0 / AU_KM,
+                ])
+            references[name] = states
+            print(f"SAT415: {name} ({len(states)} epochs)", flush=True)
+    finally:
+        spice.kclear()
+
+    expected_names = {b["name"] for b in payload["bodies"]}
+    if set(references) != expected_names:
+        raise RuntimeError(
+            f"Reference target mismatch; missing={sorted(expected_names-set(references))}, "
+            f"extra={sorted(set(references)-expected_names)}"
+        )
+    return references
+
+
+CPP_SOURCE = r"""
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+struct Body {
+    std::string name;
+    double m, x, y, z, vx, vy, vz, radius;
+};
+
+inline void kadd(std::vector<double>& sum, std::vector<double>& corr,
+                 int index, double value) {
+    const double adjusted = value - corr[index];
+    const double next = sum[index] + adjusted;
+    corr[index] = (next - sum[index]) - adjusted;
+    sum[index] = next;
+}
+
+struct Work {
+    std::vector<double> sx, sy, sz, cx, cy, cz;
+    explicit Work(std::size_t n) : sx(n), sy(n), sz(n), cx(n), cy(n), cz(n) {}
+};
+
+void acceleration(const std::vector<Body>& b, Work& w) {
+    const int n = static_cast<int>(b.size());
+    std::fill(w.sx.begin(), w.sx.end(), 0.0);
+    std::fill(w.sy.begin(), w.sy.end(), 0.0);
+    std::fill(w.sz.begin(), w.sz.end(), 0.0);
+    std::fill(w.cx.begin(), w.cx.end(), 0.0);
+    std::fill(w.cy.begin(), w.cy.end(), 0.0);
+    std::fill(w.cz.begin(), w.cz.end(), 0.0);
+    for (int i = 0; i < n; ++i) {
+        const Body& a = b[i];
+        for (int j = i + 1; j < n; ++j) {
+            const Body& c = b[j];
+            const double dx = c.x - a.x;
+            const double dy = c.y - a.y;
+            const double dz = c.z - a.z;
+            const double d2 = dx*dx + dy*dy + dz*dz;
+            if (d2 == 0.0) continue;
+            const double f = 1.0 / (d2 * std::sqrt(d2));
+            kadd(w.sx, w.cx, i, c.m * f * dx);
+            kadd(w.sy, w.cy, i, c.m * f * dy);
+            kadd(w.sz, w.cz, i, c.m * f * dz);
+            kadd(w.sx, w.cx, j, -a.m * f * dx);
+            kadd(w.sy, w.cy, j, -a.m * f * dy);
+            kadd(w.sz, w.cz, j, -a.m * f * dz);
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        // The acceleration arrays are the body fields in this standalone runner.
+        // Store them in the work structure's correction arrays after the force sum.
+    }
+}
+
+bool collision_found(const std::vector<Body>& b, int step, int substep) {
+    const int n = static_cast<int>(b.size());
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            const double dx=b[i].x-b[j].x, dy=b[i].y-b[j].y, dz=b[i].z-b[j].z;
+            const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
+            if (d < b[i].radius + b[j].radius) {
+                std::cerr << "COLLISION_OVERLAP step=" << step
+                          << " substep=" << substep << " pair="
+                          << b[i].name << "/" << b[j].name
+                          << " distance=" << std::setprecision(17) << d
+                          << " radii=" << (b[i].radius+b[j].radius) << "\n";
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 4) {
+        std::cerr << "usage: simulator initial.csv checkpoints.txt trajectory.csv\n";
+        return 2;
+    }
+    std::vector<Body> b;
+    {
+        std::ifstream in(argv[1]);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            std::stringstream ss(line);
+            std::vector<std::string> f;
+            std::string x;
+            while (std::getline(ss, x, ',')) f.push_back(x);
+            if (f.size() != 9) { std::cerr << "Bad initial row: " << line << "\n"; return 3; }
+            b.push_back({f[0], std::stod(f[1]), std::stod(f[2]), std::stod(f[3]),
+                         std::stod(f[4]), std::stod(f[5]), std::stod(f[6]),
+                         std::stod(f[7]), std::stod(f[8])});
+        }
+    }
+    std::vector<int> checkpoints;
+    {
+        std::ifstream in(argv[2]);
+        int s;
+        while (in >> s) checkpoints.push_back(s);
+    }
+    if (b.size() != 64 || checkpoints.empty() || checkpoints.front() != 0) {
+        std::cerr << "Unexpected input body/checkpoint count\n"; return 4;
+    }
+    std::ofstream out(argv[3]);
+    out << std::setprecision(17);
+    auto write_sample = [&](int sample, int step) {
+        for (const auto& q : b)
+            out << sample << "," << step << "," << q.name << ","
+                << q.x << "," << q.y << "," << q.z << ","
+                << q.vx << "," << q.vy << "," << q.vz << "," << q.m << "\n";
+        out.flush();
+    };
+    write_sample(0, 0);
+    Work w(b.size());
+    std::vector<double> ax(b.size()), ay(b.size()), az(b.size());
+    bool accOK = false;
+    int sample = 1;
+    const int totalSteps = checkpoints.back();
+    const double DT = 0.01, sub = 4, dt = DT/sub, h = dt/2.0;
+    for (int step = 1; step <= totalSteps; ++step) {
+        for (int k = 0; k < 4; ++k) {
+            if (k > 0 && collision_found(b, step, k)) return 42;
+            if (!accOK) {
+                acceleration(b, w);
+                for (std::size_t i=0;i<b.size();++i) {
+                    ax[i]=w.sx[i]; ay[i]=w.sy[i]; az[i]=w.sz[i];
+                }
+                accOK = true;
+            }
+            for (std::size_t i=0;i<b.size();++i) {
+                b[i].vx += ax[i]*h; b[i].vy += ay[i]*h; b[i].vz += az[i]*h;
+                b[i].x += b[i].vx*dt; b[i].y += b[i].vy*dt; b[i].z += b[i].vz*dt;
+            }
+            acceleration(b, w);
+            for (std::size_t i=0;i<b.size();++i) {
+                ax[i]=w.sx[i]; ay[i]=w.sy[i]; az[i]=w.sz[i];
+                b[i].vx += ax[i]*h; b[i].vy += ay[i]*h; b[i].vz += az[i]*h;
+            }
+        }
+        // The page checks collisions after every outer fixed step.
+        if (collision_found(b, step, 4)) return 42;
+        if (sample < static_cast<int>(checkpoints.size()) && step == checkpoints[sample]) {
+            write_sample(sample, step);
+            ++sample;
+        }
+        if (step % 50000 == 0) {
+            std::cerr << "Integrated " << step << "/" << totalSteps
+                      << " outer steps; t=" << (step*DT) << " simulator units\n";
+        }
+    }
+    if (sample != static_cast<int>(checkpoints.size())) {
+        std::cerr << "Not all requested checkpoints were emitted\n"; return 5;
+    }
+    return 0;
+}
+"""
+
+
+def write_inputs(payload, moon_gm, steps):
+    input_path = OUTPUT / "initial.csv"
+    with input_path.open("w", encoding="utf-8") as f:
+        for body in payload["bodies"]:
+            gm = moon_gm.get(body["name"], 0.0) if body["kind"] == "moon" else 0.0
+            mass = (gm * 8000000.0 / GM_SUN_KM3_S2
+                    if body["kind"] == "moon" and gm
+                    else body["massUnits"])
+            radius = body["visualRadius"] / (payload.get("visualRadiusFactor") or 20.0)
+            values = [body["x"], body["y"], body["z"],
+                      body["vx"], body["vy"], body["vz"], radius]
+            f.write(body["name"] + "," + ",".join([format(mass, ".17g")] +
+                    [format(v, ".17g") for v in values]) + "\n")
+    checkpoints_path = OUTPUT / "checkpoints.txt"
+    checkpoints_path.write_text("\n".join(map(str, steps)) + "\n", encoding="utf-8")
+    cpp_path = OUTPUT / "simulator.cpp"
+    cpp_path.write_text(CPP_SOURCE, encoding="utf-8")
+    binary = OUTPUT / "simulator"
+    subprocess.run(["g++", "-O3", "-march=native", "-ffp-contract=off",
+                    str(cpp_path), "-o", str(binary)], check=True)
+    return input_path, checkpoints_path, binary, OUTPUT / "trajectory.csv"
+
+
+def calculate_diagnostics(rows, masses):
+    T = math.fsum(0.5*masses[name]*(v[3]**2+v[4]**2+v[5]**2)
+                  for name, v in rows.items())
+    U = math.fsum(-masses[a]*masses[b] /
+                  math.sqrt((rows[b][0]-rows[a][0])**2 +
+                            (rows[b][1]-rows[a][1])**2 +
+                            (rows[b][2]-rows[a][2])**2)
+                  for i, a in enumerate(rows) for b in list(rows)[i+1:])
+    P = [math.fsum(masses[n]*rows[n][3+k] for n in rows) for k in range(3)]
+    L = [
+        math.fsum(masses[n]*(rows[n][1]*rows[n][5]-rows[n][2]*rows[n][4]) for n in rows),
+        math.fsum(masses[n]*(rows[n][2]*rows[n][3]-rows[n][0]*rows[n][5]) for n in rows),
+        math.fsum(masses[n]*(rows[n][0]*rows[n][4]-rows[n][1]*rows[n][3]) for n in rows),
+    ]
+    return {"T": T, "U": U, "E": T+U, "P": P, "L": L}
+
+
+def norm(v):
+    return math.sqrt(math.fsum(x*x for x in v))
+
+
+def percentile(values, p):
+    values = sorted(values)
+    if not values:
+        return None
+    x = (len(values)-1)*p
+    lo = int(math.floor(x)); hi = int(math.ceil(x))
+    if lo == hi:
+        return values[lo]
+    return values[lo]*(hi-x) + values[hi]*(x-lo)
+
+
+def main():
+    payload = load_payload()
+    moon_gm = load_moon_gm()
+    total_steps, steps, times, outer_step_days = build_checkpoints()
+    print(f"Five-year span: {EPOCH.isoformat()} -> {END.isoformat()}", flush=True)
+    print(f"64 bodies, no softening, four KDK substeps, {total_steps:,} outer steps, "
+          f"{len(times)} checkpoints, {outer_step_days:.15g} day/outer step", flush=True)
+
+    references = fetch_all_references(payload, times)
+    ref_file = OUTPUT / "reference_vectors.json"
+    ref_file.write_text(json.dumps({
+        name: vectors for name, vectors in references.items()
+    }, separators=(",", ":")), encoding="utf-8")
+
+    initial_path, checkpoints_path, binary, trajectory_path = write_inputs(payload, moon_gm, steps)
+    run_start = time.time()
+    completed = subprocess.run(
+        [str(binary), str(initial_path), str(checkpoints_path), str(trajectory_path)],
+        text=True, capture_output=True
+    )
+    if completed.stdout:
+        print(completed.stdout, flush=True)
+    if completed.stderr:
+        print(completed.stderr, flush=True)
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"Native integration failed with code {completed.returncode}; "
+            f"see collision or integration diagnostics above."
+        )
+    print(f"Native integration wall time: {time.time()-run_start:.1f} s", flush=True)
+
+    by_sample = {}
+    with trajectory_path.open(encoding="utf-8") as f:
+        for row in csv.DictReader(f, fieldnames=[
+            "sample", "step", "name", "x", "y", "z", "vx", "vy", "vz", "mass"
+        ]):
+            idx = int(row["sample"])
+            by_sample.setdefault(idx, {})[row["name"]] = [
+                float(row[k]) for k in ("x", "y", "z", "vx", "vy", "vz")
+            ]
+    if len(by_sample) != len(times):
+        raise RuntimeError(f"Trajectory has {len(by_sample)} samples, expected {len(times)}")
+
+    sim_days_per_unit = SECONDS_PER_SIM_UNIT / 86400.0
+    com_p = payload["comPositionAU"]
+    com_v = payload["comVelocityAUPerDay"]
+    initial_rows = by_sample[0]
+    masses = {}
+    for body in payload["bodies"]:
+        gm = moon_gm.get(body["name"], 0.0) if body["kind"] == "moon" else 0.0
+        masses[body["name"]] = (
+            gm * 8000000.0 / GM_SUN_KM3_S2
+            if body["kind"] == "moon" and gm else body["massUnits"]
+        )
+    energy0 = calculate_diagnostics(initial_rows, masses)
+    energy_samples = []
+    position_errors = {b["name"]: [] for b in payload["bodies"]}
+    velocity_errors = {b["name"]: [] for b in payload["bodies"]}
+    rows_by_name = {b["name"]: b for b in payload["bodies"]}
+    initial_error_max = 0.0
+
+    for idx, step in enumerate(steps):
+        sim = by_sample[idx]
+        day = step * OUTER_DT * sim_days_per_unit
+        p_offset = [com_p[k] + com_v[k]*day for k in range(3)]
+        for name, state in sim.items():
+            ref = references[name][idx]
+            model_p = [state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)]
+            delta_p = [(model_p[k]-ref[k])*AU_KM for k in range(3)]
+            p_err = norm(delta_p)
+            model_v = [state[k+3]/VELOCITY_FACTOR + com_v[k] for k in range(3)]
+            delta_v = [(model_v[k]-ref[k+3])*AU_KM/86400.0 for k in range(3)]
+            v_err = norm(delta_v)
+            position_errors[name].append(p_err)
+            velocity_errors[name].append(v_err)
+            if idx == 0:
+                initial_error_max = max(initial_error_max, p_err)
+        diag = calculate_diagnostics(sim, masses)
+        energy_samples.append({
+            "day": day,
+            "relative_energy_error": (diag["E"]-energy0["E"])/abs(energy0["E"]),
+            "relative_angular_momentum_change": norm([
+                diag["L"][k]-energy0["L"][k] for k in range(3)
+            ])/norm(energy0["L"]),
+            "relative_momentum_change": norm([
+                diag["P"][k]-energy0["P"][k] for k in range(3)
+            ])/max(norm(energy0["P"]), 1e-300),
+        })
+
+    per_body = {}
+    for name in position_errors:
+        pe = position_errors[name]
+        ve = velocity_errors[name]
+        kind = rows_by_name[name]["kind"]
+        per_body[name] = {
+            "kind": kind,
+            "position_error_km_initial": pe[0],
+            "position_error_km_final": pe[-1],
+            "position_error_km_max": max(pe),
+            "position_error_km_p95": percentile(pe[1:], 0.95),
+            "velocity_error_km_s_final": ve[-1],
+            "velocity_error_km_s_max": max(ve),
+        }
+
+    all_pos = [e for name, vals in position_errors.items() for e in vals[1:]]
+    all_vel = [e for name, vals in velocity_errors.items() for e in vals[1:]]
+    def group_summary(kind):
+        names = [name for name, info in per_body.items() if info["kind"] == kind]
+        vals = [e for name in names for e in position_errors[name][1:]]
+        finals = [per_body[name]["position_error_km_final"] for name in names]
+        return {
+            "body_count": len(names),
+            "median_position_error_km_all_checkpoints": median(vals) if vals else None,
+            "p95_position_error_km_all_checkpoints": percentile(vals, 0.95),
+            "max_position_error_km": max(vals) if vals else None,
+            "median_final_position_error_km": median(finals) if finals else None,
+            "max_final_position_error_km": max(finals) if finals else None,
+        }
+
+    report = {
+        "title": "Five-year Solar System N-body integration vs JPL Horizons / NAIF SAT415",
+        "start_epoch_utc": payload["epochUTC"],
+        "requested_end_epoch_utc": END.isoformat(),
+        "final_sim_epoch_utc": times[-1].isoformat(),
+        "actual_simulated_days": steps[-1]*OUTER_DT*sim_days_per_unit,
+        "center": payload["center"],
+        "reference_frame": payload["referenceFrame"],
+        "reference_sources": {
+            "planets_and_non_SAT415_satellites": "NASA/JPL Horizons geometric vectors, barycentric @0, J2000 ecliptic, NONE correction",
+            "Janus_Epimetheus_Atlas_Prometheus_Pandora_Pan": "NAIF SAT415 relative to Saturn, combined with Horizons Saturn barycentric state",
+        },
+        "model": {
+            "body_count": len(payload["bodies"]),
+            "moon_count": sum(1 for b in payload["bodies"] if b["kind"] == "moon"),
+            "gravitational_softening": 0.0,
+            "integrator": "KDK/leapfrog, exact simulator update order",
+            "outer_dt_sim_units": OUTER_DT,
+            "substeps_per_outer_step": SUBSTEPS,
+            "substep_dt_sim_units": OUTER_DT/SUBSTEPS,
+            "outer_steps": total_steps,
+            "force_evaluations": total_steps*SUBSTEPS*2,
+            "sample_count": len(times),
+            "sample_interval_days_approx": SAMPLE_STRIDE*outer_step_days,
+            "collision_model": "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs",
+        },
+        "initial_energy": energy0,
+        "energy_error_max_abs_sampled": max(abs(x["relative_energy_error"]) for x in energy_samples),
+        "energy_error_final": energy_samples[-1]["relative_energy_error"],
+        "angular_momentum_relative_change_max_sampled": max(x["relative_angular_momentum_change"] for x in energy_samples),
+        "angular_momentum_relative_change_final": energy_samples[-1]["relative_angular_momentum_change"],
+        "position_error_initial_max_km": initial_error_max,
+        "position_error_all_bodies_all_checkpoints": {
+            "median_km": median(all_pos),
+            "p95_km": percentile(all_pos, 0.95),
+            "max_km": max(all_pos),
+        },
+        "velocity_error_all_bodies_all_checkpoints": {
+            "median_km_s": median(all_vel),
+            "p95_km_s": percentile(all_vel, 0.95),
+            "max_km_s": max(all_vel),
+        },
+        "planets": group_summary("planet"),
+        "moons": group_summary("moon"),
+        "sun": per_body["Sun"],
+        "per_body": per_body,
+        "checkpoints": energy_samples,
+    }
+    report_path = OUTPUT / "five_year_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    summary = [
+        "# Five-year Solar System validation",
+        "",
+        f"- Span: {payload['epochUTC']} to {times[-1].isoformat()} ({report['actual_simulated_days']:.6f} days)",
+        f"- Bodies: 64 total, 55 moons; gravitational softening = 0",
+        f"- Integration: KDK/leapfrog, four substeps; {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
+        f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
+        f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
+        f"- Final planet position error: max {group_summary('planet')['max_final_position_error_km']:.6g} km",
+        f"- Final moon position error: max {group_summary('moon')['max_final_position_error_km']:.6g} km",
+        f"- Max sampled relative energy deviation: {report['energy_error_max_abs_sampled']:.6g}",
+        f"- Max sampled relative angular-momentum change: {report['angular_momentum_relative_change_max_sampled']:.6g}",
+        "",
+        "## Largest final position errors",
+        "",
+        "| Body | Class | Final position error (km) | Max error (km) | Final velocity error (km/s) |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for name, info in sorted(per_body.items(), key=lambda item: item[1]["position_error_km_final"], reverse=True)[:20]:
+        summary.append(
+            f"| {name} | {info['kind']} | {info['position_error_km_final']:.6g} | "
+            f"{info['position_error_km_max']:.6g} | {info['velocity_error_km_s_final']:.6g} |"
+        )
+    summary += [
+        "",
+        "## Energy checkpoints",
+        "",
+        "| Day | Relative energy error | Relative angular-momentum change |",
+        "|---:|---:|---:|",
+    ]
+    for item in energy_samples:
+        summary.append(f"| {item['day']:.3f} | {item['relative_energy_error']:.6g} | {item['relative_angular_momentum_change']:.6g} |")
+    text = "\n".join(summary) + "\n"
+    summary_path = OUTPUT / "summary.md"
+    summary_path.write_text(text, encoding="utf-8")
+    print(text, flush=True)
+    github_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if github_summary:
+        with open(github_summary, "a", encoding="utf-8") as f:
+            f.write(text)
+    print(f"REPORT_JSON={report_path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
