@@ -1,6 +1,7 @@
 name: Five-year Solar System validation
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - validation/solar-system-5yr
