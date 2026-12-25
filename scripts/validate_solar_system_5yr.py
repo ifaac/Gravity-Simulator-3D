@@ -28,6 +28,7 @@ from fetch_solar_system_ephemeris import (  # noqa: E402
 
 EPOCH = datetime(2026, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
 END = datetime(2031, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
+# Five-year reference comparison is an isolated validation tool; it does not alter the simulator.
 OUTER_DT = 0.01
 SUBSTEPS = 4
 SAMPLE_STRIDE = 6451
