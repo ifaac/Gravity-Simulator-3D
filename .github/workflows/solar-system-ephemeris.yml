@@ -11,6 +11,7 @@ on:
       - "solar-system-ephemeris.js"
       - "scripts/probe_multisat_form.py"
       - "scripts/query_multisat_saturn.py"
+      - "scripts/check_sat415_ephemeris.py"
 
 permissions:
   contents: write
@@ -43,6 +44,11 @@ jobs:
 
       - name: Query Janus and Epimetheus at model epoch
         run: python scripts/query_multisat_saturn.py
+
+      - name: Cross-check against NAIF SAT415 SPICE kernel
+        run: |
+          python -m pip install spiceypy
+          python scripts/check_sat415_ephemeris.py
 
       - name: Commit generated state vectors
         run: |
