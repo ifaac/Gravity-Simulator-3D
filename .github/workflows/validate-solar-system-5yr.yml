@@ -1,0 +1,43 @@
+name: Five-year Solar System validation
+
+on:
+  push:
+    branches:
+      - validation/solar-system-5yr
+    paths:
+      - "scripts/validate_solar_system_5yr.py"
+      - "scripts/fetch_solar_system_ephemeris.py"
+      - "solar-system-ephemeris.js"
+      - "index.html"
+      - ".github/workflows/validate-solar-system-5yr.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solar-system-five-year-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out validation branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SPICE wrapper
+        run: python -m pip install spiceypy
+      - name: Run five-year integration and ephemeris comparison
+        run: python scripts/validate_solar_system_5yr.py
+      - name: Upload validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: solar-system-five-year-validation
+          path: validation-output/
+          if-no-files-found: warn
+          retention-days: 14
