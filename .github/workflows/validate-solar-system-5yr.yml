@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install SPICE wrapper
-        run: python -m pip install spiceypy
+        run: python -m pip install spiceypy requests
       - name: Run five-year integration and ephemeris comparison
         run: python scripts/validate_solar_system_5yr.py
       - name: Upload validation results
