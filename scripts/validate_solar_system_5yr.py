@@ -30,7 +30,7 @@ EPOCH = datetime(2026, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
 END = datetime(2031, 12, 24, 14, 24, 55, tzinfo=timezone.utc)
 # Five-year reference comparison is an isolated validation tool; it does not alter the simulator.
 OUTER_DT = 0.01
-SUBSTEPS = 4
+SUBSTEPS = 8
 SAMPLE_STRIDE = 6451
 HORIZONS_URL = "https://ssd.jpl.nasa.gov/api/horizons.api"
 SAT415_NAMES = set(SAT415_TARGETS)
@@ -402,9 +402,9 @@ int main(int argc, char** argv) {
     bool accOK = false;
     int sample = 1;
     const int totalSteps = checkpoints.back();
-    const double DT = 0.01, sub = 4, dt = DT/sub, h = dt/2.0;
+    const double DT = 0.01, sub = 8, dt = DT/sub, h = dt/2.0;
     for (int step = 1; step <= totalSteps; ++step) {
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < static_cast<int>(sub); ++k) {
             if (k > 0 && collision_found(b, step, k)) return 42;
             if (!accOK) {
                 acceleration(b, w);
@@ -510,7 +510,7 @@ def main():
     moon_gm = load_moon_gm()
     total_steps, steps, times, outer_step_days = build_checkpoints()
     print(f"Five-year span: {EPOCH.isoformat()} -> {END.isoformat()}", flush=True)
-    print(f"64 bodies, no softening, four KDK substeps, {total_steps:,} outer steps, "
+    print(f"64 bodies, no softening, eight KDK substeps (half previous substep dt), {total_steps:,} outer steps, "
           f"{len(times)} checkpoints, {outer_step_days:.15g} day/outer step", flush=True)
 
     references = fetch_all_references(payload, times)
@@ -684,7 +684,7 @@ def main():
         "",
         f"- Span: {payload['epochUTC']} to {times[-1].isoformat()} ({report['actual_simulated_days']:.6f} days)",
         f"- Bodies: 64 total, 55 moons; gravitational softening = 0",
-        f"- Integration: KDK/leapfrog, four substeps; {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
+        f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
         f"- Final planet position error: max {group_summary('planet')['max_final_position_error_km']:.6g} km",
