@@ -9,6 +9,7 @@ on:
       - "scripts/fetch_solar_system_ephemeris.py"
       - ".github/workflows/solar-system-ephemeris.yml"
       - "solar-system-ephemeris.js"
+      - "scripts/probe_multisat_form.py"
 
 permissions:
   contents: write
@@ -35,6 +36,9 @@ jobs:
 
       - name: Fetch common-epoch JPL Horizons vectors
         run: python scripts/fetch_solar_system_ephemeris.py solar-system-ephemeris.js index.html
+
+      - name: Inspect independent MULTI-SAT form
+        run: python scripts/probe_multisat_form.py
 
       - name: Commit generated state vectors
         run: |
