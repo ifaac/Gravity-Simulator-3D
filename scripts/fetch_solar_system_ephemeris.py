@@ -73,6 +73,11 @@ TARGETS = [
     {"name": "Titania", "id": "703", "gm": 228.2, "radius": 788.9, "hue": 175, "kind": "moon"},
     {"name": "Oberon", "id": "704", "gm": 192.4, "radius": 761.4, "hue": 190, "kind": "moon"},
     {"name": "Triton", "id": "801", "gm": 1427.6, "radius": 1353.4, "hue": 225, "kind": "moon"},
+    {"name": "Thebe", "id": "514", "gm": 0.03015, "radius": 49.30, "hue": 200, "kind": "moon"},
+    {"name": "Himalia", "id": "506", "gm": 0.15155, "radius": 85.00, "hue": 220, "kind": "moon"},
+    {"name": "Nereid", "id": "802", "gm": 0.0, "radius": 170.00, "hue": 240, "kind": "moon"},
+    {"name": "Larissa", "id": "807", "gm": 0.25484, "radius": 96.00, "hue": 210, "kind": "moon"},
+    {"name": "Proteus", "id": "808", "gm": 2.58342, "radius": 208.00, "hue": 235, "kind": "moon"},
 ]
 
 # Ring-plane normals are expressed in the same J2000 ecliptic frame as
