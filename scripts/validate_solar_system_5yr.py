@@ -233,6 +233,7 @@ CPP_SOURCE = r"""
 #include <vector>
 
 constexpr double C_SIM = 0.0;
+constexpr bool SKIP_MOON_MOON_COLLISIONS = false;
 
 struct Body {
     std::string name;
@@ -341,6 +342,9 @@ bool collision_found(const std::vector<Body>& b, int step, int substep) {
     const int n = static_cast<int>(b.size());
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
+            const bool i_is_moon = b[i].name != "Sun" && !is_planet_name(b[i].name);
+            const bool j_is_moon = b[j].name != "Sun" && !is_planet_name(b[j].name);
+            if (SKIP_MOON_MOON_COLLISIONS && i_is_moon && j_is_moon) continue;
             const double dx=b[i].x-b[j].x, dy=b[i].y-b[j].y, dz=b[i].z-b[j].z;
             const double d2=dx*dx+dy*dy+dz*dz;
             const double radius_sum=b[i].radius+b[j].radius;
@@ -469,6 +473,9 @@ def write_inputs(payload, moon_gm, steps, moon_gravity_enabled=True):
     cpp_source = CPP_SOURCE.replace(
         "constexpr double C_SIM = 0.0;",
         f"constexpr double C_SIM = {c_sim:.17g};",
+    ).replace(
+        "constexpr bool SKIP_MOON_MOON_COLLISIONS = false;",
+        f"constexpr bool SKIP_MOON_MOON_COLLISIONS = {'true' if not moon_gravity_enabled else 'false'};",
     )
     if cpp_source == CPP_SOURCE:
         raise RuntimeError("Could not inject the speed of light in simulator units")
@@ -677,7 +684,13 @@ def main():
             "force_evaluations": total_steps*SUBSTEPS*2,
             "sample_count": len(times),
             "sample_interval_days_approx": SAMPLE_STRIDE*outer_step_days,
-            "collision_model": "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs",
+            "collision_model": (
+                "physical-radius overlap check at the simulator's collision-check points; "
+                "in massless-moon tracer mode only moon-moon overlaps are ignored, while "
+                "all Sun/planet-involving overlaps still abort"
+                if not moon_gravity_enabled else
+                "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs"
+            ),
             "relativistic_model": "conservative pairwise 1PN Sun-planet correction in harmonic coordinates using the finite-mass-ratio two-body relative acceleration; all other interactions remain Newtonian; this is not the complete N-body PPN/EIH model",
             "speed_of_light_sim_units": 299792458.0 * SECONDS_PER_SIM_UNIT / (AU_KM * 1000.0 / SIM_UNITS_PER_AU),
         },
