@@ -657,6 +657,7 @@ def main():
         payload = payload_at_satellite_system_barycentres(
             payload, physical_masses, system_groups
         )
+    if compare_system_barycentres:
         print(
             "Planetary-system barycentre groups: "
             + "; ".join(f"{host} ({len(moons)} massive moons)" for host, moons in system_groups.items()),
