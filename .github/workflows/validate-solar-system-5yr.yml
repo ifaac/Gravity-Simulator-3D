@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: solar-system-five-year-validation
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:
