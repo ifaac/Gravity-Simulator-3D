@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 from urllib.request import Request, urlopen
 import json
 
-URL = "https://www.sai.msu.ru/neb/nss/html/multisat/nsso-c6e.htm"
+URL = "https://www.sai.msu.ru/neb/nss/html/multisat/nssreq6e.htm"
 
 class P(HTMLParser):
     def __init__(self):
