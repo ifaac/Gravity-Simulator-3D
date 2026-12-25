@@ -10,6 +10,7 @@ on:
       - ".github/workflows/solar-system-ephemeris.yml"
       - "solar-system-ephemeris.js"
       - "scripts/probe_multisat_form.py"
+      - "scripts/query_multisat_saturn.py"
 
 permissions:
   contents: write
@@ -39,6 +40,9 @@ jobs:
 
       - name: Inspect independent MULTI-SAT form
         run: python scripts/probe_multisat_form.py
+
+      - name: Query Janus and Epimetheus at model epoch
+        run: python scripts/query_multisat_saturn.py
 
       - name: Commit generated state vectors
         run: |
