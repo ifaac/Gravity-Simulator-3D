@@ -273,13 +273,15 @@ bool collision_found(const std::vector<Body>& b, int step, int substep) {
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
             const double dx=b[i].x-b[j].x, dy=b[i].y-b[j].y, dz=b[i].z-b[j].z;
-            const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
-            if (d < b[i].radius + b[j].radius) {
+            const double d2=dx*dx+dy*dy+dz*dz;
+            const double radius_sum=b[i].radius+b[j].radius;
+            if (d2 < radius_sum*radius_sum) {
+                const double d=std::sqrt(d2);
                 std::cerr << "COLLISION_OVERLAP step=" << step
                           << " substep=" << substep << " pair="
                           << b[i].name << "/" << b[j].name
                           << " distance=" << std::setprecision(17) << d
-                          << " radii=" << (b[i].radius+b[j].radius) << "\n";
+                          << " radii=" << radius_sum << "\n";
                 return true;
             }
         }
