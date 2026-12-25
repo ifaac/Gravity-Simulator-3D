@@ -536,12 +536,15 @@ def main():
         pe = position_errors[name]
         ve = velocity_errors[name]
         kind = rows_by_name[name]["kind"]
+        max_idx = max(range(len(pe)), key=pe.__getitem__)
         per_body[name] = {
             "kind": kind,
             "position_error_km_initial": pe[0],
             "position_error_km_final": pe[-1],
-            "position_error_km_max": max(pe),
+            "position_error_km_max": pe[max_idx],
+            "position_error_day_max": steps[max_idx] * OUTER_DT * sim_days_per_unit,
             "position_error_km_p95": percentile(pe[1:], 0.95),
+            "velocity_error_km_s_initial": ve[0],
             "velocity_error_km_s_final": ve[-1],
             "velocity_error_km_s_max": max(ve),
         }
@@ -633,6 +636,26 @@ def main():
         summary.append(
             f"| {name} | {info['kind']} | {info['position_error_km_final']:.6g} | "
             f"{info['position_error_km_max']:.6g} | {info['velocity_error_km_s_final']:.6g} |"
+        )
+    planet_rows = [
+        (name, info) for name, info in per_body.items()
+        if info["kind"] == "planet"
+    ]
+    planet_rows.sort(key=lambda item: item[1]["position_error_km_final"], reverse=True)
+    summary += [
+        "",
+        "## Planet-by-planet accuracy",
+        "",
+        "| Planet | Initial position error (km) | Final position error (km) | Maximum position error (km) | Day of maximum | Initial velocity error (km/s) | Final velocity error (km/s) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, info in planet_rows:
+        summary.append(
+            f"| {name} | {info['position_error_km_initial']:.9g} | "
+            f"{info['position_error_km_final']:.6g} | {info['position_error_km_max']:.6g} | "
+            f"{info['position_error_day_max']:.3f} | "
+            f"{info['velocity_error_km_s_initial']:.9g} | "
+            f"{info['velocity_error_km_s_final']:.6g} |"
         )
     summary += [
         "",
