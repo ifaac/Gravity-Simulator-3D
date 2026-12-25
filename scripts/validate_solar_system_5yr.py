@@ -231,6 +231,8 @@ CPP_SOURCE = r"""
 #include <string>
 #include <vector>
 
+constexpr double C_SIM = 0.0;
+
 struct Body {
     std::string name;
     double m, x, y, z, vx, vy, vz, radius;
@@ -248,6 +250,12 @@ struct Work {
     std::vector<double> sx, sy, sz, cx, cy, cz;
     explicit Work(std::size_t n) : sx(n), sy(n), sz(n), cx(n), cy(n), cz(n) {}
 };
+
+bool is_planet_name(const std::string& name) {
+    return name == "Mercury" || name == "Venus" || name == "Earth" ||
+           name == "Mars" || name == "Jupiter" || name == "Saturn" ||
+           name == "Uranus" || name == "Neptune";
+}
 
 void acceleration(const std::vector<Body>& b, Work& w) {
     const int n = static_cast<int>(b.size());
@@ -275,9 +283,56 @@ void acceleration(const std::vector<Body>& b, Work& w) {
             kadd(w.sz, w.cz, j, -a.m * f * dz);
         }
     }
+    // Add the leading conservative 1PN correction for each Sun-planet pair.
+    // The correction is evaluated from the relative two-body state in harmonic
+    // coordinates, then distributed between the pair by mass so its Newtonian
+    // centre-of-mass acceleration remains zero. Planet-planet and moon forces
+    // remain Newtonian: this is not the complete N-body PPN/EIH model.
+    int sunIndex = -1;
     for (int i = 0; i < n; ++i) {
-        // The acceleration arrays are the body fields in this standalone runner.
-        // Store them in the work structure's correction arrays after the force sum.
+        if (b[i].name == "Sun") { sunIndex = i; break; }
+    }
+    if (sunIndex >= 0) {
+        const Body& sun = b[sunIndex];
+        const double c2 = C_SIM * C_SIM;
+        for (int i = 0; i < n; ++i) {
+            if (i == sunIndex || !is_planet_name(b[i].name)) continue;
+            const Body& planet = b[i];
+            const double rx = planet.x - sun.x;
+            const double ry = planet.y - sun.y;
+            const double rz = planet.z - sun.z;
+            const double vx = planet.vx - sun.vx;
+            const double vy = planet.vy - sun.vy;
+            const double vz = planet.vz - sun.vz;
+            const double r2 = rx*rx + ry*ry + rz*rz;
+            if (r2 == 0.0) continue;
+            const double r = std::sqrt(r2);
+            const double totalMass = sun.m + planet.m;
+            const double eta = sun.m * planet.m / (totalMass * totalMass);
+            const double v2 = vx*vx + vy*vy + vz*vz;
+            const double radialVelocity = (rx*vx + ry*vy + rz*vz) / r;
+            const double radial2 = radialVelocity * radialVelocity;
+            const double radialCoefficient =
+                (4.0 + 2.0*eta) * totalMass/r
+                - (1.0 + 3.0*eta) * v2
+                + 1.5*eta*radial2;
+            const double velocityCoefficient = (4.0 - 2.0*eta) * radialVelocity;
+            const double factor = totalMass / (c2 * r2);
+            const double dax = factor * (
+                radialCoefficient * rx/r + velocityCoefficient * vx);
+            const double day = factor * (
+                radialCoefficient * ry/r + velocityCoefficient * vy);
+            const double daz = factor * (
+                radialCoefficient * rz/r + velocityCoefficient * vz);
+
+            // a_planet - a_sun = delta_a; mass-weighted pair sum is zero.
+            kadd(w.sx, w.cx, i, sun.m/totalMass * dax);
+            kadd(w.sy, w.cy, i, sun.m/totalMass * day);
+            kadd(w.sz, w.cz, i, sun.m/totalMass * daz);
+            kadd(w.sx, w.cx, sunIndex, -planet.m/totalMass * dax);
+            kadd(w.sy, w.cy, sunIndex, -planet.m/totalMass * day);
+            kadd(w.sz, w.cz, sunIndex, -planet.m/totalMass * daz);
+        }
     }
 }
 
@@ -403,7 +458,15 @@ def write_inputs(payload, moon_gm, steps):
     checkpoints_path = OUTPUT / "checkpoints.txt"
     checkpoints_path.write_text("\n".join(map(str, steps)) + "\n", encoding="utf-8")
     cpp_path = OUTPUT / "simulator.cpp"
-    cpp_path.write_text(CPP_SOURCE, encoding="utf-8")
+    length_per_sim_unit_m = AU_KM * 1000.0 / SIM_UNITS_PER_AU
+    c_sim = 299792458.0 * SECONDS_PER_SIM_UNIT / length_per_sim_unit_m
+    cpp_source = CPP_SOURCE.replace(
+        "constexpr double C_SIM = 0.0;",
+        f"constexpr double C_SIM = {c_sim:.17g};",
+    )
+    if cpp_source == CPP_SOURCE:
+        raise RuntimeError("Could not inject the speed of light in simulator units")
+    cpp_path.write_text(cpp_source, encoding="utf-8")
     binary = OUTPUT / "simulator"
     subprocess.run(["g++", "-O3", "-march=native", "-ffp-contract=off",
                     str(cpp_path), "-o", str(binary)], check=True)
@@ -589,6 +652,8 @@ def main():
             "sample_count": len(times),
             "sample_interval_days_approx": SAMPLE_STRIDE*outer_step_days,
             "collision_model": "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs",
+            "relativistic_model": "conservative pairwise 1PN Sun-planet correction in harmonic coordinates using the finite-mass-ratio two-body relative acceleration; all other interactions remain Newtonian; this is not the complete N-body PPN/EIH model",
+            "speed_of_light_sim_units": 299792458.0 * SECONDS_PER_SIM_UNIT / (AU_KM * 1000.0 / SIM_UNITS_PER_AU),
         },
         "initial_energy": energy0,
         "energy_error_max_abs_sampled": max(abs(x["relative_energy_error"]) for x in energy_samples),
