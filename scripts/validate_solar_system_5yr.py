@@ -705,6 +705,11 @@ def main():
     energy_samples = []
     position_errors = {b["name"]: [] for b in payload["bodies"]}
     velocity_errors = {b["name"]: [] for b in payload["bodies"]}
+    planet_center_names = [
+        b["name"] for b in payload["bodies"] if b["kind"] == "planet"
+    ]
+    planet_center_position_errors = {name: [] for name in planet_center_names}
+    planet_center_velocity_errors = {name: [] for name in planet_center_names}
     rows_by_name = {b["name"]: b for b in payload["bodies"]}
     initial_error_max = 0.0
 
@@ -713,6 +718,26 @@ def main():
         day = step * OUTER_DT * sim_days_per_unit
         p_offset = [com_p[k] + com_v[k]*day for k in range(3)]
         for name, state in sim.items():
+            # Record each planet's centre independently of its planet-moon
+            # system barycentre. This preserves the reflex displacement caused
+            # by its moons instead of replacing the planet state with the COM.
+            if name in planet_center_position_errors:
+                center_ref = references[name][idx]
+                center_model_p = [
+                    state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)
+                ]
+                center_delta_p = [
+                    (center_model_p[k]-center_ref[k])*AU_KM for k in range(3)
+                ]
+                planet_center_position_errors[name].append(norm(center_delta_p))
+                center_model_v = [
+                    state[k+3]/VELOCITY_FACTOR + com_v[k] for k in range(3)
+                ]
+                center_delta_v = [
+                    (center_model_v[k]-center_ref[k+3])*AU_KM/86400.0
+                    for k in range(3)
+                ]
+                planet_center_velocity_errors[name].append(norm(center_delta_v))
             ref = (
                 system_reference_states[name][idx]
                 if compare_system_barycentres and name in system_reference_states
@@ -782,6 +807,21 @@ def main():
             "max_final_position_error_km": max(finals) if finals else None,
         }
 
+    planet_centres = {}
+    for name, errors in planet_center_position_errors.items():
+        max_idx = max(range(len(errors)), key=errors.__getitem__)
+        velocity_errors_for_planet = planet_center_velocity_errors[name]
+        planet_centres[name] = {
+            "position_error_km_initial": errors[0],
+            "position_error_km_final": errors[-1],
+            "position_error_km_max": errors[max_idx],
+            "position_error_day_max": steps[max_idx] * OUTER_DT * sim_days_per_unit,
+            "position_error_km_p95": percentile(errors[1:], 0.95),
+            "velocity_error_km_s_initial": velocity_errors_for_planet[0],
+            "velocity_error_km_s_final": velocity_errors_for_planet[-1],
+            "velocity_error_km_s_max": max(velocity_errors_for_planet),
+        }
+
     report = {
         "title": "Five-year Solar System N-body integration vs JPL Horizons / NAIF SAT415",
         "start_epoch_utc": payload["epochUTC"],
@@ -848,6 +888,7 @@ def main():
             "max_km_s": max(all_vel),
         },
         "planets": group_summary("planet"),
+        "planet_centres": planet_centres,
         "moons": group_summary("moon"),
         "sun": per_body["Sun"],
         "per_body": per_body,
@@ -901,6 +942,26 @@ def main():
         summary.append(
             f"| {name} | {info['position_error_km_initial']:.9g} | "
             f"{info['position_error_km_final']:.6g} | {info['position_error_km_max']:.6g} | "
+            f"{info['position_error_day_max']:.3f} | "
+            f"{info['velocity_error_km_s_initial']:.9g} | "
+            f"{info['velocity_error_km_s_final']:.6g} |"
+        )
+    summary += [
+        "",
+        "## Individual planet-centre accuracy (not planet-system barycentres)",
+        "",
+        "| Planet | Initial position error (km) | Final position error (km) | Maximum position error (km) | Day of maximum | Initial velocity error (km/s) | Final velocity error (km/s) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, info in sorted(
+        planet_centres.items(),
+        key=lambda item: item[1]["position_error_km_final"],
+        reverse=True,
+    ):
+        summary.append(
+            f"| {name} | {info['position_error_km_initial']:.9g} | "
+            f"{info['position_error_km_final']:.6g} | "
+            f"{info['position_error_km_max']:.6g} | "
             f"{info['position_error_day_max']:.3f} | "
             f"{info['velocity_error_km_s_initial']:.9g} | "
             f"{info['velocity_error_km_s_final']:.6g} |"
