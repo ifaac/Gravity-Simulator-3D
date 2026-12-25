@@ -449,9 +449,13 @@ def write_inputs(payload, moon_gm, steps, moon_gravity_enabled=True):
         for body in payload["bodies"]:
             gm = (moon_gm.get(body["name"], 0.0)
                   if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
-            mass = (gm * 8000000.0 / GM_SUN_KM3_S2
-                    if body["kind"] == "moon" and gm
-                    else body["massUnits"])
+            if body["kind"] == "moon":
+                mass = (gm * 8000000.0 / GM_SUN_KM3_S2
+                        if moon_gravity_enabled and gm
+                        else body["massUnits"] if moon_gravity_enabled
+                        else 0.0)
+            else:
+                mass = body["massUnits"]
             radius = body["visualRadius"] / (payload.get("visualRadiusFactor") or 20.0)
             values = [body["x"], body["y"], body["z"],
                       body["vx"], body["vy"], body["vz"], radius]
@@ -570,10 +574,15 @@ def main():
     for body in payload["bodies"]:
         gm = (moon_gm.get(body["name"], 0.0)
               if body["kind"] == "moon" and moon_gravity_enabled else 0.0)
-        masses[body["name"]] = (
-            gm * 8000000.0 / GM_SUN_KM3_S2
-            if body["kind"] == "moon" and gm else body["massUnits"]
-        )
+        if body["kind"] == "moon":
+            masses[body["name"]] = (
+                gm * 8000000.0 / GM_SUN_KM3_S2
+                if moon_gravity_enabled and gm
+                else body["massUnits"] if moon_gravity_enabled
+                else 0.0
+            )
+        else:
+            masses[body["name"]] = body["massUnits"]
     energy0 = calculate_diagnostics(initial_rows, masses)
     energy_samples = []
     position_errors = {b["name"]: [] for b in payload["bodies"]}
