@@ -479,7 +479,7 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise"):
+def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise", substeps=SUBSTEPS):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
@@ -506,6 +506,9 @@ def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="
     ).replace(
         "constexpr int RELATIVITY_MODE = 1; // 0 Newtonian, 1 pairwise Sun-planet 1PN, 2 full N-body EIH 1PN",
         f"constexpr int RELATIVITY_MODE = {mode_id};",
+    ).replace(
+        "const double DT = 0.01, sub = 8, dt = DT/sub, h = dt/2.0;",
+        f"const double DT = 0.01, sub = {substeps}, dt = DT/sub, h = dt/2.0;",
     ).replace(
         "constexpr bool SKIP_MOON_MOON_COLLISIONS = false;",
         f"constexpr bool SKIP_MOON_MOON_COLLISIONS = {'true' if not moon_gravity_enabled else 'false'};",
@@ -653,7 +656,13 @@ def main():
         help="disable all relativistic corrections for a matched Newtonian control run")
     relativistic.add_argument("--eih-1pn", action="store_true",
         help="use full N-body Einstein-Infeld-Hoffmann 1PN equations in harmonic barycentric coordinates")
+    parser.add_argument(
+        "--substeps", type=int, default=SUBSTEPS,
+        help="number of KDK substeps per outer step (for convergence tests)",
+    )
     args = parser.parse_args()
+    if args.substeps < 1 or args.substeps > 128:
+        parser.error("--substeps must be between 1 and 128")
     relativistic_model = "newtonian" if args.newtonian_control else ("eih" if args.eih_1pn else "pairwise")
     relativistic_enabled = relativistic_model != "newtonian"
     planetary_system_barycentres = args.planetary_system_barycentres
@@ -679,7 +688,7 @@ def main():
         moon_mode = "full moon gravity"
     else:
         moon_mode = "massless moons (no moon gravitational back-reaction)"
-    print(f"64 bodies, {moon_mode}, no softening, eight KDK substeps (half previous substep dt), "
+    print(f"64 bodies, {moon_mode}, no softening, {args.substeps} KDK substeps, "
           f"{total_steps:,} outer steps, {len(times)} checkpoints, "
           f"{outer_step_days:.15g} day/outer step", flush=True)
 
@@ -706,6 +715,7 @@ def main():
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
         payload, steps, moon_gravity_enabled=moon_gravity_enabled,
         relativistic_model=relativistic_model,
+        substeps=args.substeps,
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -865,6 +875,25 @@ def main():
             "velocity_error_km_s_max": max(velocity_errors_for_planet),
         }
 
+    history_csv = OUTPUT / "planet_error_history.csv"
+    with history_csv.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "day_since_start", "planet",
+            "comparison_position_error_km", "comparison_velocity_error_km_s",
+            "planet_centre_position_error_km", "planet_centre_velocity_error_km_s",
+        ])
+        for idx, step in enumerate(steps):
+            day = step * OUTER_DT * sim_days_per_unit
+            for name in sorted(planet_center_position_errors):
+                writer.writerow([
+                    f"{day:.9f}", name,
+                    f"{position_errors[name][idx]:.12g}",
+                    f"{velocity_errors[name][idx]:.12g}",
+                    f"{planet_center_position_errors[name][idx]:.12g}",
+                    f"{planet_center_velocity_errors[name][idx]:.12g}",
+                ])
+
     report = {
         "title": "Five-year Solar System N-body integration vs JPL Horizons / NAIF SAT415",
         "start_epoch_utc": payload["epochUTC"],
@@ -898,10 +927,10 @@ def main():
             "gravitational_softening": 0.0,
             "integrator": "KDK/leapfrog, exact simulator update order",
             "outer_dt_sim_units": OUTER_DT,
-            "substeps_per_outer_step": SUBSTEPS,
-            "substep_dt_sim_units": OUTER_DT/SUBSTEPS,
+            "substeps_per_outer_step": args.substeps,
+            "substep_dt_sim_units": OUTER_DT/args.substeps,
             "outer_steps": total_steps,
-            "force_evaluations": total_steps*SUBSTEPS*2,
+            "force_evaluations": total_steps*args.substeps*2,
             "sample_count": len(times),
             "sample_interval_days_approx": SAMPLE_STRIDE*outer_step_days,
             "collision_model": (
@@ -938,6 +967,7 @@ def main():
         },
         "planets": group_summary("planet"),
         "planet_centres": planet_centres,
+        "planet_error_history_csv": history_csv.name,
         "moons": group_summary("moon"),
         "sun": per_body["Sun"],
         "per_body": per_body,
@@ -957,7 +987,7 @@ def main():
            "moon gravity disabled (massless test particles)")
         + "; gravitational softening = 0",
         f"- Relativistic correction: { {'newtonian': 'disabled (Newtonian control)', 'pairwise': 'pairwise 1PN Sun-planet', 'eih': 'full N-body EIH 1PN'}[relativistic_model] }",
-        f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
+        f"- Integration: KDK/leapfrog, {args.substeps} substeps (substep dt {OUTER_DT/args.substeps:.6g} simulator units); {total_steps:,} outer steps; {total_steps*args.substeps*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
         f"- Final planet position error: max {group_summary('planet')['max_final_position_error_km']:.6g} km",
@@ -1015,6 +1045,21 @@ def main():
             f"{info['position_error_day_max']:.3f} | "
             f"{info['velocity_error_km_s_initial']:.9g} | "
             f"{info['velocity_error_km_s_final']:.6g} |"
+        )
+    summary += [
+        "",
+        "## Uranus checkpoint error history",
+        "",
+        "| Day | Comparison-state position error (km) | Uranus centre position error (km) | Comparison-state velocity error (km/s) | Uranus centre velocity error (km/s) |",
+        "|---:|---:|---:|---:|---:|",
+    ]
+    for idx, step in enumerate(steps):
+        summary.append(
+            f"| {step*OUTER_DT*sim_days_per_unit:.3f} | "
+            f"{position_errors['Uranus'][idx]:.9g} | "
+            f"{planet_center_position_errors['Uranus'][idx]:.9g} | "
+            f"{velocity_errors['Uranus'][idx]:.9g} | "
+            f"{planet_center_velocity_errors['Uranus'][idx]:.9g} |"
         )
     summary += [
         "",
