@@ -23,7 +23,7 @@ window.GRAVITY_SIMULATOR_SCRIPT_FILES = [
   var files = root.GRAVITY_SIMULATOR_SCRIPT_FILES;
   var currentScript = document.currentScript;
   var baseUrl = currentScript && currentScript.src ? currentScript.src : document.baseURI;
-  var assetVersion = "20261226-radius-camera-1";
+  var assetVersion = "20261226-follow-new-body-1";
 
   function showLoadError(path) {
     var hud = document.getElementById("hud");

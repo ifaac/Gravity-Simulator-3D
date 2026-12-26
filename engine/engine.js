@@ -187,7 +187,7 @@ function trailPoint(b,i){
 var p=b.tr[i],f=$("follow").value;
 if(f==="com"){var c=com0;return[p[0]-p[3]+c.x,p[1]-p[4]+c.y,p[2]-p[5]+c.z]}
 var fb=f==="sel"?fsel():null;
-if(fb){var r=fb.tr[Math.max(0,fb.tr.length-b.tr.length+i)];if(!r)return null;return[p[0]-r[0]+fb.x,p[1]-r[1]+fb.y,p[2]-r[2]+fb.z]}
+if(fb){var r=fb.tr[fb.tr.length-b.tr.length+i];if(!r)return null;return[p[0]-r[0]+fb.x,p[1]-r[1]+fb.y,p[2]-r[2]+fb.z]}
 return p;
 }
 var com0={x:0,y:0,z:0};
@@ -428,7 +428,8 @@ function info(){
  if(sel&&d&&typeof d.formatSelectionStatus==="function")label+=d.formatSelectionStatus(sel,c)||"";
  $("hud").innerHTML=h;$("sel").textContent=label;syncPresetUI();
 }
-function fillForm(){if(!sel)return;$("m").value=String(sel.m);$("name").value=sel.name;$("x").value=String(sel.x);$("y").value=String(sel.y);$("z").value=String(sel.z);$("vx").value=String(sel.vx);$("vy").value=String(sel.vy);$("vz").value=String(sel.vz)}
+var filled={};
+function fillForm(){if(!sel)return;$("m").value=String(sel.m);$("name").value=sel.name;$("x").value=String(sel.x);$("y").value=String(sel.y);$("z").value=String(sel.z);$("vx").value=String(sel.vx);$("vy").value=String(sel.vy);$("vz").value=String(sel.vz);["m","name","x","y","z","vx","vy","vz"].forEach(function(k){filled[k]=$(k).value})}
 function clearForm(){$("m").value="1";$("name").value="";$("x").value="0";$("y").value="0";$("z").value="0";$("vx").value="0";$("vy").value="0";$("vz").value="0"}
 function syncSpeedUI(){$("speedVal").textContent=(+$("speed").value).toFixed(1)+"×"}
 
@@ -490,10 +491,12 @@ function addBody(x,y,z,vx,vy,vz){
     b.presetRadiusUnits=presetRadiusUnits;
     if(activePresetSettings().collision&&activePresetSettings().collision.addedBodyRadiusMode==="physical")b.solidRadius=presetRadiusUnits;
   }
+  var priorTrailLength=bodies.reduce(function(max,body){return Math.max(max,body.tr?body.tr.length:0)},0);
   bodies.push(b);
   holdCamera(before);
   var c=com();
-  b.tr=[[x,y,z,c.x,c.y,c.z]];
+  var trailAnchor=[x,y,z,c.x,c.y,c.z];
+  b.tr=Array.from({length:Math.max(1,priorTrailLength)},function(){return trailAnchor.slice()});
   sel=b;
   accOK=false;
   if($("follow").value==="sel"){
@@ -513,7 +516,17 @@ $("zeroMomentum").onclick=function(){
  clearTrailHistory();accOK=false;if(sel)fillForm();info();
 };
 $("add").onclick=function(){addBody(+$("x").value||0,+$("y").value||0,+$("z").value||0,+$("vx").value||0,+$("vy").value||0,+$("vz").value||0)};
-$("upd").onclick=function(){if(!sel)return;var before=com(),oldMass=sel.m;sel.m=Math.max(+$("m").value||1,0.01);if(sel.m!==oldMass){var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}sel.name=$("name").value;sel.x=+$("x").value||0;sel.y=+$("y").value||0;sel.z=+$("z").value||0;sel.vx=+$("vx").value||0;sel.vy=+$("vy").value||0;sel.vz=+$("vz").value||0;var c=com();sel.tr=[[sel.x,sel.y,sel.z,c.x,c.y,c.z]];accOK=false;holdCamera(before);info()};
+$("upd").onclick=function(){if(!sel)return;
+var before=com(),oldMass=sel.m,moved=false;
+/* Apply only the boxes the user changed: the others still hold values from when the body was selected. */
+function edited(k){return $(k).value!==filled[k]}
+if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
+if(edited("name"))sel.name=$("name").value;
+["x","y","z"].forEach(function(k){if(edited(k)){sel[k]=+$(k).value||0;moved=true}});
+["vx","vy","vz"].forEach(function(k){if(edited(k))sel[k]=+$(k).value||0});
+/* A teleport changes the path itself; restart trail history for the edited system. */
+if(moved)clearTrailHistory();
+accOK=false;holdCamera(before);fillForm();info()};
 $("del").onclick=function(){if(!sel)return;var before=com();bodies=bodies.filter(function(b){return b!==sel});holdCamera(before);sel=null;accOK=false;info()};
 $("bodyScale").oninput=function(){bodySizeScale=+this.value;$("bodyScaleVal").textContent=bodySizeScale.toFixed(1)+"×"};
 $("speed").oninput=syncSpeedUI;
