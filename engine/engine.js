@@ -548,6 +548,10 @@ if(edited("name"))sel.name=$("name").value;
 /* Preserve old samples. Insert one synchronized state at the edit instant and
    split any path whose body or camera reference frame jumps. */
 accOK=false;holdCamera(before);
+if(moved&&$("follow").value==="sel"){
+ followOffset={x:0,y:0,z:0};
+ view.cx=sel.x;view.cy=sel.y;view.cz=sel.z;
+}
 if(moved||massChanged){
  var breakAt=sel.tr.length;
  if(moved)(sel.trailBreaks||(sel.trailBreaks=[])).push(breakAt);
