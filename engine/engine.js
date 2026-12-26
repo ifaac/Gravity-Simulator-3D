@@ -538,27 +538,25 @@ $("zeroMomentum").onclick=function(){
 };
 $("add").onclick=function(){addBody(+$("x").value||0,+$("y").value||0,+$("z").value||0,+$("vx").value||0,+$("vy").value||0,+$("vz").value||0)};
 $("upd").onclick=function(){if(!sel)return;
-var before=com(),oldMass=sel.m,moved=false,massChanged=false;
-/* Apply only the boxes the user changed: the others still hold values from when the body was selected. */
 function edited(k){return $(k).value!==filled[k]}
-if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);massChanged=sel.m!==oldMass;var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
+var moved=["x","y","z"].some(edited);
+if(moved){
+ /* A teleport is body replacement: use the same creation path as Add body.
+    That path selects it, centres the selected camera, and seeds its trail history. */
+ var old=sel,before=com();
+ bodies=bodies.filter(function(b){return b!==old});
+ holdCamera(before);
+ addBody(
+  +$("x").value||0,+$("y").value||0,+$("z").value||0,
+  +$("vx").value||0,+$("vy").value||0,+$("vz").value||0
+ );
+ return;
+}
+var oldMass=sel.m;
+if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
 if(edited("name"))sel.name=$("name").value;
-["x","y","z"].forEach(function(k){if(edited(k)){sel[k]=+$(k).value||0;moved=true}});
 ["vx","vy","vz"].forEach(function(k){if(edited(k))sel[k]=+$(k).value||0});
-/* Preserve old samples. Insert one synchronized state at the edit instant and
-   split any path whose body or camera reference frame jumps. */
-accOK=false;holdCamera(before);
-if(moved&&$("follow").value==="sel"){
- followOffset={x:0,y:0,z:0};
- view.cx=sel.x;view.cy=sel.y;view.cz=sel.z;
-}
-if(moved||massChanged){
- var breakAt=sel.tr.length;
- if(moved)(sel.trailBreaks||(sel.trailBreaks=[])).push(breakAt);
- comTrailBreaks.push(breakAt);
- recordTrailSamples();
-}
-fillForm();info()};
+accOK=false;fillForm();info()};
 $("del").onclick=function(){if(!sel)return;var before=com();bodies=bodies.filter(function(b){return b!==sel});holdCamera(before);sel=null;accOK=false;info()};
 $("bodyScale").oninput=function(){bodySizeScale=+this.value;$("bodyScaleVal").textContent=bodySizeScale.toFixed(1)+"×"};
 $("speed").oninput=syncSpeedUI;
