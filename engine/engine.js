@@ -182,26 +182,20 @@ function resetCamera(top){if(top)setCamera(0,90,0);else setCamera(-25,60,0);
 var f=$("follow").value,c=(f==="sel"&&fsel())?fsel():com();view.cx=c.x;view.cy=c.y;view.cz=c.z;followOffset={x:0,y:0,z:0}}
 function recordTrailSamples(){var c=com();bodies.forEach(function(b){if(!b.tr)b.tr=[];b.tr.push([b.x,b.y,b.z,c.x,c.y,c.z])})}
 function clearTrailHistory(){var c=com();bodies.forEach(function(b){b.tr=[[b.x,b.y,b.z,c.x,c.y,c.z]];b.trailBreaks=null});comTrailBreaks=[]}
-/* Trail sample i of body b, expressed in the frame the camera is following. */
+/* Trails stay in inertial world coordinates. Only COM mode changes their reference frame;
+   selected-follow moves the camera, not the historical coordinates of any body's trail. */
 function trailPoint(b,i){
-var p=b.tr[i],f=$("follow").value;
-if(f==="com"){var c=com0;return[p[0]-p[3]+c.x,p[1]-p[4]+c.y,p[2]-p[5]+c.z]}
-var fb=f==="sel"?fsel():null;
-if(fb){var r=fb.tr[fb.tr.length-b.tr.length+i];if(!r)return null;return[p[0]-r[0]+fb.x,p[1]-r[1]+fb.y,p[2]-r[2]+fb.z]}
+var p=b.tr[i];
+if($("follow").value==="com"){var c=com0;return[p[0]-p[3]+c.x,p[1]-p[4]+c.y,p[2]-p[5]+c.z]}
 return p;
 }
 var com0={x:0,y:0,z:0},comTrailBreaks=[];
 function hasTrailBreak(b,a,i){return!!(b&&b.trailBreaks&&b.trailBreaks.some(function(k){return k>a&&k<=i}))}
-/* A break belongs to the body's own path, or to the current camera reference frame. */
+/* A body's own discontinuity breaks only its path. COM discontinuities affect
+   every path expressed in the COM frame, but selected-follow never re-anchors trails. */
 function trailSegmentBroken(b,a,i){
  if(hasTrailBreak(b,a,i))return true;
- var f=$("follow").value;
- if(f==="com")return comTrailBreaks.some(function(k){return k>a&&k<=i});
- if(f==="sel"){
-  var fb=fsel();
-  if(fb&&fb!==b){var offset=fb.tr.length-b.tr.length;return hasTrailBreak(fb,offset+a,offset+i)}
- }
- return false;
+ return $("follow").value==="com"&&comTrailBreaks.some(function(k){return k>a&&k<=i});
 }
 
 /* ---------- drawing ---------- */
