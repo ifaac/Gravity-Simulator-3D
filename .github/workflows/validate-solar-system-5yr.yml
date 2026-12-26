@@ -84,5 +84,6 @@ jobs:
             validation-output/direct_system_barycentre_error_history.csv
             validation-output/system_barycentre_alignment.json
             validation-output/aligned_reference_vectors.json
+            validation-output/planetary_pole_vectors.json
           if-no-files-found: warn
           retention-days: 14
