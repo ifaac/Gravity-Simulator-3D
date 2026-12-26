@@ -38,13 +38,29 @@ jobs:
         run: mv validation-output validation-output-eih
       - name: Run matched five-year Newtonian control
         run: python scripts/validate_solar_system_5yr.py --compare-satellite-system-barycentres --align-system-barycentres-to-de441 --newtonian-control --substeps 8
-      - name: Upload paired validation results
+      - name: Preserve point-mass Newtonian results
+        run: mv validation-output validation-output-newtonian
+      - name: Run matched Newtonian control with planetary zonal harmonics
+        run: python scripts/validate_solar_system_5yr.py --compare-satellite-system-barycentres --align-system-barycentres-to-de441 --newtonian-control --planetary-zonal-harmonics --substeps 8
+      - name: Upload three-way validation results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: solar-system-five-year-validation-eih-vs-newtonian
+          name: solar-system-five-year-validation-point-mass-vs-zonal
           path: |
             validation-output-eih/summary.md
+            validation-output-newtonian/summary.md
+            validation-output-newtonian/five_year_report.json
+            validation-output-newtonian/planet_error_history.csv
+            validation-output-newtonian/trajectory.csv
+            validation-output-newtonian/initial.csv
+            validation-output-newtonian/checkpoints.txt
+            validation-output-newtonian/simulator.cpp
+            validation-output-newtonian/reference_vectors.json
+            validation-output-newtonian/direct_system_barycentre_reference_vectors.json
+            validation-output-newtonian/direct_system_barycentre_error_history.csv
+            validation-output-newtonian/system_barycentre_alignment.json
+            validation-output-newtonian/aligned_reference_vectors.json
             validation-output-eih/five_year_report.json
             validation-output-eih/planet_error_history.csv
             validation-output-eih/trajectory.csv
