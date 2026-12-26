@@ -38,7 +38,15 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: solar-system-five-year-validation-folded-system-centres
-          path: validation-output/
+          name: solar-system-five-year-validation-folded-reports
+          path: |
+            validation-output/summary.md
+            validation-output/five_year_report.json
+            validation-output/planet_error_history.csv
+            validation-output/trajectory.csv
+            validation-output/initial.csv
+            validation-output/checkpoints.txt
+            validation-output/simulator.cpp
+            validation-output/reference_vectors.json
           if-no-files-found: warn
           retention-days: 14

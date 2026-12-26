@@ -1065,21 +1065,33 @@ def main():
             f"{info['velocity_error_km_s_initial']:.9g} | "
             f"{info['velocity_error_km_s_final']:.6g} |"
         )
-    summary += [
-        "",
-        "## Uranus checkpoint error history",
-        "",
-        "| Day | Comparison-state position error (km) | Uranus centre position error (km) | Comparison-state velocity error (km/s) | Uranus centre velocity error (km/s) |",
-        "|---:|---:|---:|---:|---:|",
-    ]
-    for idx, step in enumerate(steps):
-        summary.append(
-            f"| {step*OUTER_DT*sim_days_per_unit:.3f} | "
-            f"{position_errors['Uranus'][idx]:.9g} | "
-            f"{planet_center_position_errors['Uranus'][idx]:.9g} | "
-            f"{velocity_errors['Uranus'][idx]:.9g} | "
-            f"{planet_center_velocity_errors['Uranus'][idx]:.9g} |"
-        )
+    summary += ["", "## Uranus checkpoint error history", ""]
+    if planetary_system_barycentres:
+        summary += [
+            "| Day | System-barycentre position error (km) | Velocity error (km/s) | Error X (km) | Error Y (km) | Error Z (km) |",
+            "|---:|---:|---:|---:|---:|---:|",
+        ]
+        for idx, step in enumerate(steps):
+            pos_vec, vel_vec = planetary_system_error_vectors["Uranus"][idx]
+            summary.append(
+                f"| {step*OUTER_DT*sim_days_per_unit:.3f} | "
+                f"{position_errors['Uranus'][idx]:.9g} | "
+                f"{velocity_errors['Uranus'][idx]:.9g} | "
+                + " | ".join(f"{x:.9g}" for x in pos_vec) + " |"
+            )
+    else:
+        summary += [
+            "| Day | Comparison-state position error (km) | Uranus centre position error (km) | Comparison-state velocity error (km/s) | Uranus centre velocity error (km/s) |",
+            "|---:|---:|---:|---:|---:|",
+        ]
+        for idx, step in enumerate(steps):
+            summary.append(
+                f"| {step*OUTER_DT*sim_days_per_unit:.3f} | "
+                f"{position_errors['Uranus'][idx]:.9g} | "
+                f"{planet_center_position_errors['Uranus'][idx]:.9g} | "
+                f"{velocity_errors['Uranus'][idx]:.9g} | "
+                f"{planet_center_velocity_errors['Uranus'][idx]:.9g} |"
+            )
     summary += [
         "",
         "## Energy checkpoints",
