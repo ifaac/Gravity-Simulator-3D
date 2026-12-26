@@ -34,6 +34,12 @@ OUTER_DT = 0.01
 SUBSTEPS = 8
 SAMPLE_STRIDE = 6451
 HORIZONS_URL = "https://ssd.jpl.nasa.gov/api/horizons.api"
+# JPL Horizons planetary-system barycentre targets (DE441), not physical planet centres.
+SYSTEM_BARYCENTRE_IDS = {
+    "Mercury": "1", "Venus": "2", "Earth": "3", "Mars": "4",
+    "Jupiter": "5", "Saturn": "6", "Uranus": "7", "Neptune": "8",
+}
+
 SAT415_NAMES = set(SAT415_TARGETS)
 OUTPUT = ROOT / "validation-output"
 OUTPUT.mkdir(exist_ok=True)
@@ -220,6 +226,35 @@ def fetch_all_references(payload, times):
         raise RuntimeError(
             f"Reference target mismatch; missing={sorted(expected_names-set(references))}, "
             f"extra={sorted(set(references)-expected_names)}"
+        )
+    return references
+
+
+def fetch_system_barycentre_references(times):
+    """Fetch direct JPL DE441 planetary-system barycentre states (IDs 1 through 8)."""
+    targets = [
+        {"name": host, "id": target_id}
+        for host, target_id in SYSTEM_BARYCENTRE_IDS.items()
+    ]
+    references = {}
+    print(
+        "Fetching direct JPL planetary-system barycentres (DE441): "
+        + ", ".join(f"{host}={target_id}" for host, target_id in SYSTEM_BARYCENTRE_IDS.items()),
+        flush=True,
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            pool.submit(request_horizons, target, times): target
+            for target in targets
+        }
+        for future in as_completed(futures):
+            host, vectors = future.result()
+            references[host] = vectors
+            print(f"Horizons system barycentre: {host} ({len(vectors)} epochs)", flush=True)
+    if set(references) != set(SYSTEM_BARYCENTRE_IDS):
+        raise RuntimeError(
+            "Direct system-barycentre reference mismatch; "
+            f"missing={sorted(set(SYSTEM_BARYCENTRE_IDS)-set(references))}"
         )
     return references
 
@@ -697,6 +732,9 @@ def main():
         reference_satellite_system_barycentres(references, physical_masses, system_groups)
         if compare_system_barycentres else {}
     )
+    direct_system_barycentre_references = (
+        fetch_system_barycentre_references(times) if compare_system_barycentres else {}
+    )
     if planetary_system_barycentres:
         payload = payload_at_satellite_system_barycentres(
             payload, physical_masses, system_groups
@@ -711,6 +749,10 @@ def main():
     ref_file.write_text(json.dumps({
         name: vectors for name, vectors in references.items()
     }, separators=(",", ":")), encoding="utf-8")
+    direct_ref_file = OUTPUT / "direct_system_barycentre_reference_vectors.json"
+    direct_ref_file.write_text(json.dumps(
+        direct_system_barycentre_references, separators=(",", ":")
+    ), encoding="utf-8")
 
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
         payload, steps, moon_gravity_enabled=moon_gravity_enabled,
@@ -764,6 +806,18 @@ def main():
     planet_center_position_errors = {name: [] for name in planet_center_names}
     planet_center_velocity_errors = {name: [] for name in planet_center_names}
     planetary_system_error_vectors = {name: [] for name in planet_center_names}
+    direct_system_barycentre_position_errors = {
+        host: [] for host in direct_system_barycentre_references
+    }
+    direct_system_barycentre_velocity_errors = {
+        host: [] for host in direct_system_barycentre_references
+    }
+    direct_system_barycentre_error_vectors = {
+        host: [] for host in direct_system_barycentre_references
+    }
+    constructed_reference_barycentre_offsets = {
+        host: [] for host in direct_system_barycentre_references
+    }
     rows_by_name = {b["name"]: b for b in payload["bodies"]}
     initial_error_max = 0.0
 
@@ -818,6 +872,40 @@ def main():
             velocity_errors[name].append(v_err)
             if idx == 0:
                 initial_error_max = max(initial_error_max, p_err)
+
+        for host, direct_reference in direct_system_barycentre_references.items():
+            direct_ref = direct_reference[idx]
+            if host in system_groups and not planetary_system_barycentres:
+                system_state = simulated_satellite_system_barycentre(
+                    sim, host, system_groups[host], physical_masses
+                )
+            else:
+                system_state = sim[host]
+            system_model_p = [
+                system_state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)
+            ]
+            system_delta_p = [
+                (system_model_p[k]-direct_ref[k])*AU_KM for k in range(3)
+            ]
+            system_model_v = [
+                system_state[k+3]/VELOCITY_FACTOR + com_v[k] for k in range(3)
+            ]
+            system_delta_v = [
+                (system_model_v[k]-direct_ref[k+3])*AU_KM/86400.0
+                for k in range(3)
+            ]
+            direct_system_barycentre_position_errors[host].append(norm(system_delta_p))
+            direct_system_barycentre_velocity_errors[host].append(norm(system_delta_v))
+            direct_system_barycentre_error_vectors[host].append((system_delta_p, system_delta_v))
+
+            constructed_ref = (
+                system_reference_states[host][idx]
+                if host in system_reference_states else references[host][idx]
+            )
+            constructed_reference_barycentre_offsets[host].append([
+                (constructed_ref[k]-direct_ref[k])*AU_KM for k in range(3)
+            ])
+
         diag = calculate_diagnostics(sim, masses)
         energy_samples.append({
             "day": day,
@@ -879,6 +967,33 @@ def main():
             "velocity_error_km_s_final": velocity_errors_for_planet[-1],
             "velocity_error_km_s_max": max(velocity_errors_for_planet),
         }
+
+    direct_barycentre_csv = OUTPUT / "direct_system_barycentre_error_history.csv"
+    with direct_barycentre_csv.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "day_since_start", "planet",
+            "simulated_vs_direct_JPL_position_error_km",
+            "simulated_vs_direct_JPL_velocity_error_km_s",
+            "sim_error_x_km", "sim_error_y_km", "sim_error_z_km",
+            "sim_velocity_error_x_km_s", "sim_velocity_error_y_km_s", "sim_velocity_error_z_km_s",
+            "constructed_reference_vs_direct_JPL_x_km",
+            "constructed_reference_vs_direct_JPL_y_km",
+            "constructed_reference_vs_direct_JPL_z_km",
+        ])
+        for idx, step in enumerate(steps):
+            day = step * OUTER_DT * sim_days_per_unit
+            for host in sorted(direct_system_barycentre_references):
+                pos_vec, vel_vec = direct_system_barycentre_error_vectors[host][idx]
+                ref_offset = constructed_reference_barycentre_offsets[host][idx]
+                writer.writerow([
+                    f"{day:.9f}", host,
+                    f"{direct_system_barycentre_position_errors[host][idx]:.12g}",
+                    f"{direct_system_barycentre_velocity_errors[host][idx]:.12g}",
+                    *[f"{x:.12g}" for x in pos_vec],
+                    *[f"{x:.12g}" for x in vel_vec],
+                    *[f"{x:.12g}" for x in ref_offset],
+                ])
 
     history_csv = OUTPUT / "planet_error_history.csv"
     with history_csv.open("w", newline="", encoding="utf-8") as f:
@@ -984,7 +1099,23 @@ def main():
             ]
             for name, samples in planetary_system_error_vectors.items()
         },
+        "direct_system_barycentre_reference_ids": SYSTEM_BARYCENTRE_IDS,
+        "direct_system_barycentre_error_vectors": {
+            name: [
+                {"position_error_km_xyz": pos, "velocity_error_km_s_xyz": vel}
+                for pos, vel in samples
+            ]
+            for name, samples in direct_system_barycentre_error_vectors.items()
+        },
+        "constructed_reference_barycentre_offsets": constructed_reference_barycentre_offsets,
+        "direct_system_barycentre_position_error_final_km": {
+            name: values[-1] for name, values in direct_system_barycentre_position_errors.items()
+        },
+        "direct_system_barycentre_velocity_error_final_km_s": {
+            name: values[-1] for name, values in direct_system_barycentre_velocity_errors.items()
+        },
         "planet_error_history_csv": history_csv.name,
+        "direct_system_barycentre_error_history_csv": direct_barycentre_csv.name,
         "moons": group_summary("moon"),
         "sun": per_body["Sun"],
         "per_body": per_body,
@@ -1065,6 +1196,36 @@ def main():
             f"{info['velocity_error_km_s_initial']:.9g} | "
             f"{info['velocity_error_km_s_final']:.6g} |"
         )
+    if direct_system_barycentre_references:
+        summary += [
+            "",
+            "## Direct JPL DE441 planetary-system barycentre comparison",
+            "",
+            "| Planet | Simulated system-barycentre error (km) | Initial constructed-reference offset (km) | Final constructed-reference offset (km) |",
+            "|---|---:|---:|---:|",
+        ]
+        for host in sorted(direct_system_barycentre_references):
+            offsets = constructed_reference_barycentre_offsets[host]
+            summary.append(
+                f"| {host} | {direct_system_barycentre_position_errors[host][-1]:.9g} | "
+                f"{norm(offsets[0]):.9g} | {norm(offsets[-1]):.9g} |"
+            )
+        summary += [
+            "",
+            "## Uranus direct JPL system-barycentre checkpoint history",
+            "",
+            "| Day | Position error (km) | Velocity error (km/s) | Error X (km) | Error Y (km) | Error Z (km) |",
+            "|---:|---:|---:|---:|---:|---:|",
+        ]
+        for idx, step in enumerate(steps):
+            pos_vec, vel_vec = direct_system_barycentre_error_vectors["Uranus"][idx]
+            summary.append(
+                f"| {step*OUTER_DT*sim_days_per_unit:.3f} | "
+                f"{direct_system_barycentre_position_errors['Uranus'][idx]:.9g} | "
+                f"{direct_system_barycentre_velocity_errors['Uranus'][idx]:.9g} | "
+                + " | ".join(f"{x:.9g}" for x in pos_vec) + " |"
+            )
+
     summary += ["", "## Uranus checkpoint error history", ""]
     if planetary_system_barycentres:
         summary += [

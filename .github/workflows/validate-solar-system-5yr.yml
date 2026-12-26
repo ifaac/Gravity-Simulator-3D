@@ -33,12 +33,12 @@ jobs:
       - name: Install SPICE wrapper
         run: python -m pip install spiceypy requests
       - name: Run five-year integration and ephemeris comparison
-        run: python scripts/validate_solar_system_5yr.py --planetary-system-barycentres --eih-1pn --substeps 8
+        run: python scripts/validate_solar_system_5yr.py --compare-satellite-system-barycentres --eih-1pn --substeps 8
       - name: Upload validation results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: solar-system-five-year-validation-folded-reports
+          name: solar-system-five-year-validation-direct-de441-barycentres
           path: |
             validation-output/summary.md
             validation-output/five_year_report.json
@@ -48,5 +48,7 @@ jobs:
             validation-output/checkpoints.txt
             validation-output/simulator.cpp
             validation-output/reference_vectors.json
+            validation-output/direct_system_barycentre_reference_vectors.json
+            validation-output/direct_system_barycentre_error_history.csv
           if-no-files-found: warn
           retention-days: 14
