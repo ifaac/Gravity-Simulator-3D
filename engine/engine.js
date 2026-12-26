@@ -539,23 +539,20 @@ $("zeroMomentum").onclick=function(){
 $("add").onclick=function(){addBody(+$("x").value||0,+$("y").value||0,+$("z").value||0,+$("vx").value||0,+$("vy").value||0,+$("vz").value||0)};
 $("upd").onclick=function(){if(!sel)return;
 function edited(k){return $(k).value!==filled[k]}
-var moved=["x","y","z"].some(edited);
-if(moved){
- /* A teleport is body replacement: use the same creation path as Add body.
-    That path selects it, centres the selected camera, and seeds its trail history. */
- var old=sel,before=com();
- bodies=bodies.filter(function(b){return b!==old});
- holdCamera(before);
- addBody(
-  +$("x").value||0,+$("y").value||0,+$("z").value||0,
-  +$("vx").value||0,+$("vy").value||0,+$("vz").value||0
- );
- return;
-}
-var oldMass=sel.m;
-if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
+var moved=["x","y","z"].some(edited),massChanged=edited("m");
+var before=(moved||massChanged)?com():null,oldMass=sel.m;
+if(massChanged){sel.m=Math.max(+$("m").value||1,0.01);var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
 if(edited("name"))sel.name=$("name").value;
 ["vx","vy","vz"].forEach(function(k){if(edited(k))sel[k]=+$(k).value||0});
+if(moved){sel.x=+$("x").value||0;sel.y=+$("y").value||0;sel.z=+$("z").value||0}
+if(moved||massChanged){
+ holdCamera(before);
+ var c=com(),sampleIndex=sel.tr.length;
+ if(moved){if(!sel.trailBreaks)sel.trailBreaks=[];sel.trailBreaks.push(sampleIndex)}
+ comTrailBreaks.push(sampleIndex);
+ bodies.forEach(function(b){if(!b.tr)b.tr=[];b.tr.push([b.x,b.y,b.z,c.x,c.y,c.z])});
+ if(moved&&$("follow").value==="sel"&&fsel()===sel){followOffset={x:0,y:0,z:0};view.cx=sel.x;view.cy=sel.y;view.cz=sel.z}
+}
 accOK=false;fillForm();info()};
 $("del").onclick=function(){if(!sel)return;var before=com();bodies=bodies.filter(function(b){return b!==sel});holdCamera(before);sel=null;accOK=false;info()};
 $("bodyScale").oninput=function(){bodySizeScale=+this.value;$("bodyScaleVal").textContent=bodySizeScale.toFixed(1)+"×"};
