@@ -449,7 +449,7 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, steps, moon_gravity_enabled=True):
+def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_enabled=True):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
@@ -467,7 +467,8 @@ def write_inputs(payload, steps, moon_gravity_enabled=True):
     checkpoints_path.write_text("\n".join(map(str, steps)) + "\n", encoding="utf-8")
     cpp_path = OUTPUT / "simulator.cpp"
     length_per_sim_unit_m = AU_KM * 1000.0 / SIM_UNITS_PER_AU
-    c_sim = 299792458.0 * SECONDS_PER_SIM_UNIT / length_per_sim_unit_m
+    c_sim = (299792458.0 * SECONDS_PER_SIM_UNIT / length_per_sim_unit_m
+             if relativistic_enabled else 1.0e150)
     cpp_source = CPP_SOURCE.replace(
         "constexpr double C_SIM = 0.0;",
         f"constexpr double C_SIM = {c_sim:.17g};",
@@ -613,7 +614,12 @@ def main():
         "--compare-satellite-system-barycentres", action="store_true",
         help="keep full moon gravity and compare simulated mass-weighted planetary-system barycentres with JPL system barycentres",
     )
+    parser.add_argument(
+        "--newtonian-control", action="store_true",
+        help="disable the pairwise solar 1PN term for a matched Newtonian control run",
+    )
     args = parser.parse_args()
+    relativistic_enabled = not args.newtonian_control
     planetary_system_barycentres = args.planetary_system_barycentres
     compare_satellite_system_barycentres = args.compare_satellite_system_barycentres
     compare_system_barycentres = (
@@ -662,7 +668,8 @@ def main():
     }, separators=(",", ":")), encoding="utf-8")
 
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
-        payload, steps, moon_gravity_enabled=moon_gravity_enabled
+        payload, steps, moon_gravity_enabled=moon_gravity_enabled,
+        relativistic_enabled=relativistic_enabled,
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -868,7 +875,11 @@ def main():
                 if not moon_gravity_enabled else
                 "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs"
             ),
-            "relativistic_model": "conservative pairwise 1PN Sun-planet correction in harmonic coordinates using the finite-mass-ratio two-body relative acceleration; all other interactions remain Newtonian; this is not the complete N-body PPN/EIH model",
+            "relativistic_model": (
+                "disabled for matched Newtonian control" if not relativistic_enabled else
+                "conservative pairwise 1PN Sun-planet correction in harmonic coordinates using the finite-mass-ratio two-body relative acceleration; all other interactions remain Newtonian; this is not the complete N-body PPN/EIH model"
+            ),
+            "relativistic_correction_enabled": relativistic_enabled,
             "speed_of_light_sim_units": 299792458.0 * SECONDS_PER_SIM_UNIT / (AU_KM * 1000.0 / SIM_UNITS_PER_AU),
         },
         "initial_energy": energy0,
@@ -907,6 +918,7 @@ def main():
            "moon gravity enabled" if moon_gravity_enabled else
            "moon gravity disabled (massless test particles)")
         + "; gravitational softening = 0",
+        f"- Relativistic correction: {'pairwise 1PN Sun-planet' if relativistic_enabled else 'disabled (Newtonian control)' }",
         f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
