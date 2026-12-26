@@ -34,6 +34,7 @@ OUTER_DT = 0.01
 SUBSTEPS = 8
 SAMPLE_STRIDE = 6451
 HORIZONS_URL = "https://ssd.jpl.nasa.gov/api/horizons.api"
+PCK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc"
 # JPL Horizons planetary-system barycentre targets (DE441), not physical planet centres.
 SYSTEM_BARYCENTRE_IDS = {
     "Mercury": "1", "Venus": "2", "Earth": "3", "Mars": "4",
@@ -166,6 +167,51 @@ def download(url, path):
             raise RuntimeError(f"Download failed: {url} HTTP {response.status}")
     path.write_bytes(data)
     print(f"Downloaded {path.name}: {len(data):,} bytes", flush=True)
+
+
+
+
+def fetch_planetary_pole_vectors():
+    """Get each planet's north-pole direction in ECLIPJ2000 at the initial epoch."""
+    import spiceypy as spice
+
+    spice_dir = OUTPUT / "spice"
+    spice_dir.mkdir(exist_ok=True)
+    lsk = spice_dir / "naif0012.tls"
+    pck = spice_dir / "pck00011.tpc"
+    if not lsk.exists():
+        download(SAT415_LSK_URL, lsk)
+    if not pck.exists():
+        download(PCK_URL, pck)
+
+    spice.kclear()
+    try:
+        spice.furnsh(str(lsk))
+        spice.furnsh(str(pck))
+        utc = EPOCH.strftime("%Y %b %d %H:%M:%S UTC")
+        et = spice.str2et(utc)
+        eq_to_eclip = spice.pxform("J2000", "ECLIPJ2000", et)
+        result = {}
+        for name in ("Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"):
+            body_to_eq = spice.pxform(f"IAU_{name.upper()}", "J2000", et)
+            # The third body-fixed basis vector is the north-pole direction.
+            pole_eq = [float(body_to_eq[i][2]) for i in range(3)]
+            pole_eclip = [
+                math.fsum(float(eq_to_eclip[i][j]) * pole_eq[j] for j in range(3))
+                for i in range(3)
+            ]
+            magnitude = math.sqrt(math.fsum(value*value for value in pole_eclip))
+            if not math.isfinite(magnitude) or magnitude == 0.0:
+                raise RuntimeError(f"Invalid SPICE pole vector for {name}: {pole_eclip}")
+            result[name] = [value/magnitude for value in pole_eclip]
+        print(
+            "NAIF PCK pole vectors in ECLIPJ2000: "
+            + "; ".join(f"{name}={values}" for name, values in result.items()),
+            flush=True,
+        )
+        return result
+    finally:
+        spice.kclear()
 
 
 def fetch_all_references(payload, times):
@@ -314,20 +360,14 @@ struct ZonalField {
 // Neptune (Voyager-derived field).
 const ZonalField* find_zonal_field(const std::string& name) {
     static const ZonalField fields[] = {
-        {"Earth", 6378.1363, { 1.08262668e-3, -1.61962159e-6, 5.406812e-7, 0.0, 0.0, 0.0 },
-         { 0.0026228414099327755, -0.3977830512407463, 0.9174757570903660 }},
-        {"Mars", 3396.2, { 1.96045e-3, 0.0, 0.0, 0.0, 0.0, 0.0 },
-         { 0.42722008864457056, -0.6859615696041573, 0.5890158918779070 }},
+        {"Earth", 6378.1363, { 1.08262668e-3, -1.61962159e-6, 5.406812e-7, 0.0, 0.0, 0.0 }, __POLE_EARTH__},
+        {"Mars", 3396.2, { 1.96045e-3, 0.0, 0.0, 0.0, 0.0, 0.0 }, __POLE_MARS__},
         {"Jupiter", 71492.0, { 1.46965735e-2, -5.866085e-4, 3.42007e-5,
-                                  -2.422e-6, 1.81e-7, 6.2e-8 },
-         { -0.014614957605593297, -0.7538327636747093, 0.6569037733372648 }},
+                                  -2.422e-6, 1.81e-7, 6.2e-8 }, __POLE_JUPITER__},
         {"Saturn", 60330.0, { 1.6290573e-2, -9.35314e-4, 8.6340e-5,
-                                 -1.4624e-5, 4.672e-6, -9.97e-7 },
-         { 0.08550546040740652, -0.3280579714664731, 0.9407798805235049 }},
-        {"Uranus", 25559.0, { 3.508967e-3, -3.5793e-5, 5.75e-7, 0.0, 0.0, 0.0 },
-         { -0.21199958153779858, -0.7597382725014462, -0.6146982468856705 }},
-        {"Neptune", 25225.0, { 3.40843e-3, -3.340e-5, 0.0, 0.0, 0.0, 0.0 },
-         { 0.355883256858649, -0.8540307478568417, 0.3794451069690641 }}
+                                 -1.4624e-5, 4.672e-6, -9.97e-7 }, __POLE_SATURN__},
+        {"Uranus", 25559.0, { 3.508967e-3, -3.5793e-5, 5.75e-7, 0.0, 0.0, 0.0 }, __POLE_URANUS__},
+        {"Neptune", 25225.0, { 3.40843e-3, -3.340e-5, 0.0, 0.0, 0.0, 0.0 }, __POLE_NEPTUNE__}
     };
     for (const auto& field : fields) if (name == field.name) return &field;
     return nullptr;
@@ -617,7 +657,7 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise", substeps=SUBSTEPS, planetary_zonal_harmonics=False):
+def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise", substeps=SUBSTEPS, planetary_zonal_harmonics=False, planet_poles=None):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
@@ -654,6 +694,14 @@ def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="
         "constexpr bool SKIP_MOON_MOON_COLLISIONS = false;",
         f"constexpr bool SKIP_MOON_MOON_COLLISIONS = {'true' if not moon_gravity_enabled else 'false'};",
     )
+    if planet_poles is None:
+        planet_poles = {}
+    for pole_name in ("Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"):
+        vector = planet_poles.get(pole_name, [0.0, 0.0, 1.0])
+        if len(vector) != 3 or not all(math.isfinite(float(value)) for value in vector):
+            raise RuntimeError(f"Invalid planetary pole vector for {pole_name}: {vector}")
+        pole_literal = "{ " + ", ".join(format(float(value), ".17g") for value in vector) + " }"
+        cpp_source = cpp_source.replace(f"__POLE_{pole_name.upper()}__", pole_literal)
     if cpp_source == CPP_SOURCE:
         raise RuntimeError("Could not inject the speed of light in simulator units")
     cpp_path.write_text(cpp_source, encoding="utf-8")
@@ -979,6 +1027,13 @@ def main():
           f"{outer_step_days:.15g} day/outer step", flush=True)
 
     references = fetch_all_references(payload, times)
+    planet_pole_vectors = (
+        fetch_planetary_pole_vectors() if args.planetary_zonal_harmonics else None
+    )
+    if planet_pole_vectors is not None:
+        (OUTPUT / "planetary_pole_vectors.json").write_text(
+            json.dumps(planet_pole_vectors, indent=2), encoding="utf-8"
+        )
     system_reference_states = (
         reference_satellite_system_barycentres(references, physical_masses, system_groups)
         if compare_system_barycentres else {}
@@ -1030,6 +1085,7 @@ def main():
         relativistic_model=relativistic_model,
         substeps=args.substeps,
         planetary_zonal_harmonics=args.planetary_zonal_harmonics,
+        planet_poles=planet_pole_vectors,
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -1329,6 +1385,11 @@ def main():
                 else "individual planet centres"
             ),
             "planetary_zonal_harmonics_enabled": args.planetary_zonal_harmonics,
+            "planetary_zonal_pole_vectors_eclipj2000": planet_pole_vectors,
+            "planetary_zonal_pole_source": (
+                "NAIF pck00011.tpc evaluated by SPICE at the simulation initial epoch"
+                if args.planetary_zonal_harmonics else None
+            ),
             "planetary_zonal_harmonics_model": (
                 "static axisymmetric zonal fields: Earth/Mars J2, Jupiter J2-J12, "
                 "Saturn J2-J12, Uranus J2/J4/J6, Neptune J2/J4; fixed 2026 J2000-ecliptic poles"
