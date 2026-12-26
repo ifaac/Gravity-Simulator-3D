@@ -335,6 +335,14 @@ void acceleration(const std::vector<Body>& b, Work& w) {
         // Acceleration-dependent terms use Newtonian a_B; 1PN pieces there are 2PN order.
         const double invC2=1.0/(C_SIM*C_SIM);
         const std::vector<double> nx=w.sx,ny=w.sy,nz=w.sz;
+        // Precompute U_A = sum_{C != A} m_C/r_AC once per acceleration call.
+        // This keeps the EIH evaluation O(N^2), rather than recomputing it per pair.
+        std::vector<double> potential(n,0.0);
+        for(int i=0;i<n;++i) for(int k=0;k<n;++k) if(k!=i) {
+            const double dx=b[k].x-b[i].x,dy=b[k].y-b[i].y,dz=b[k].z-b[i].z;
+            const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
+            if(d>0.0) potential[i]+=b[k].m/d;
+        }
         for(int i=0;i<n;++i) {
             const Body& A=b[i];
             const double vi2=A.vx*A.vx+A.vy*A.vy+A.vz*A.vz;
@@ -350,19 +358,7 @@ void acceleration(const std::vector<Body>& b, Work& w) {
                 const double vj2=B.vx*B.vx+B.vy*B.vy+B.vz*B.vz;
                 const double vivj=A.vx*B.vx+A.vy*B.vy+A.vz*B.vz;
                 const double nABvB=nABx*B.vx+nABy*B.vy+nABz*B.vz;
-                double potentialA=0.0,potentialB=0.0;
-                for(int k=0;k<n;++k) {
-                    if(k!=i) {
-                        const double dx=b[k].x-A.x,dy=b[k].y-A.y,dz=b[k].z-A.z;
-                        const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
-                        if(d>0.0) potentialA+=b[k].m/d;
-                    }
-                    if(k!=j) {
-                        const double dx=b[k].x-B.x,dy=b[k].y-B.y,dz=b[k].z-B.z;
-                        const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
-                        if(d>0.0) potentialB+=b[k].m/d;
-                    }
-                }
+                const double potentialA=potential[i],potentialB=potential[j];
                 const double aBdotR=rBAx*nx[j]+rBAy*ny[j]+rBAz*nz[j];
                 const double scalar=vi2+2.0*vj2-4.0*vivj-1.5*nABvB*nABvB-4.0*potentialA-potentialB+0.5*aBdotR;
                 const double velProj=nABx*(4.0*A.vx-3.0*B.vx)+nABy*(4.0*A.vy-3.0*B.vy)+nABz*(4.0*A.vz-3.0*B.vz);
