@@ -235,6 +235,7 @@ CPP_SOURCE = r"""
 #include <vector>
 
 constexpr double C_SIM = 0.0;
+constexpr int RELATIVITY_MODE = 1; // 0 Newtonian, 1 pairwise Sun-planet 1PN, 2 full N-body EIH 1PN
 constexpr bool SKIP_MOON_MOON_COLLISIONS = false;
 
 struct Body {
@@ -262,31 +263,22 @@ bool is_planet_name(const std::string& name) {
 }
 
 void acceleration(const std::vector<Body>& b, Work& w) {
-    const int n = static_cast<int>(b.size());
-    std::fill(w.sx.begin(), w.sx.end(), 0.0);
-    std::fill(w.sy.begin(), w.sy.end(), 0.0);
-    std::fill(w.sz.begin(), w.sz.end(), 0.0);
-    std::fill(w.cx.begin(), w.cx.end(), 0.0);
-    std::fill(w.cy.begin(), w.cy.end(), 0.0);
-    std::fill(w.cz.begin(), w.cz.end(), 0.0);
-    for (int i = 0; i < n; ++i) {
-        const Body& a = b[i];
-        for (int j = i + 1; j < n; ++j) {
-            const Body& c = b[j];
-            const double dx = c.x - a.x;
-            const double dy = c.y - a.y;
-            const double dz = c.z - a.z;
-            const double d2 = dx*dx + dy*dy + dz*dz;
-            if (d2 == 0.0) continue;
-            const double f = 1.0 / (d2 * std::sqrt(d2));
-            kadd(w.sx, w.cx, i, c.m * f * dx);
-            kadd(w.sy, w.cy, i, c.m * f * dy);
-            kadd(w.sz, w.cz, i, c.m * f * dz);
-            kadd(w.sx, w.cx, j, -a.m * f * dx);
-            kadd(w.sy, w.cy, j, -a.m * f * dy);
-            kadd(w.sz, w.cz, j, -a.m * f * dz);
+    const int n=static_cast<int>(b.size());
+    std::fill(w.sx.begin(),w.sx.end(),0.0); std::fill(w.sy.begin(),w.sy.end(),0.0); std::fill(w.sz.begin(),w.sz.end(),0.0);
+    std::fill(w.cx.begin(),w.cx.end(),0.0); std::fill(w.cy.begin(),w.cy.end(),0.0); std::fill(w.cz.begin(),w.cz.end(),0.0);
+    // Newtonian N-body acceleration is the base model.
+    for(int i=0;i<n;++i) {
+        const Body& a=b[i];
+        for(int j=i+1;j<n;++j) {
+            const Body& c=b[j];
+            const double dx=c.x-a.x,dy=c.y-a.y,dz=c.z-a.z,d2=dx*dx+dy*dy+dz*dz;
+            if(d2==0.0) continue;
+            const double f=1.0/(d2*std::sqrt(d2));
+            kadd(w.sx,w.cx,i,c.m*f*dx); kadd(w.sy,w.cy,i,c.m*f*dy); kadd(w.sz,w.cz,i,c.m*f*dz);
+            kadd(w.sx,w.cx,j,-a.m*f*dx); kadd(w.sy,w.cy,j,-a.m*f*dy); kadd(w.sz,w.cz,j,-a.m*f*dz);
         }
     }
+    if(RELATIVITY_MODE==1) {
     // Add the leading conservative 1PN correction for each Sun-planet pair.
     // The correction is evaluated from the relative two-body state in harmonic
     // coordinates, then distributed between the pair by mass so its Newtonian
@@ -338,8 +330,50 @@ void acceleration(const std::vector<Body>& b, Work& w) {
             kadd(w.sz, w.cz, sunIndex, -planet.m/totalMass * daz);
         }
     }
+    } else if(RELATIVITY_MODE==2) {
+        // Einstein-Infeld-Hoffmann equations in harmonic barycentric coordinates, through 1PN.
+        // Acceleration-dependent terms use Newtonian a_B; 1PN pieces there are 2PN order.
+        const double invC2=1.0/(C_SIM*C_SIM);
+        const std::vector<double> nx=w.sx,ny=w.sy,nz=w.sz;
+        for(int i=0;i<n;++i) {
+            const Body& A=b[i];
+            const double vi2=A.vx*A.vx+A.vy*A.vy+A.vz*A.vz;
+            for(int j=0;j<n;++j) {
+                if(j==i || b[j].m==0.0) continue;
+                const Body& B=b[j];
+                const double rBAx=B.x-A.x,rBAy=B.y-A.y,rBAz=B.z-A.z;
+                const double r2=rBAx*rBAx+rBAy*rBAy+rBAz*rBAz;
+                if(r2==0.0) continue;
+                const double r=std::sqrt(r2),invR=1.0/r,invR2=1.0/r2;
+                const double nBAx=rBAx*invR,nBAy=rBAy*invR,nBAz=rBAz*invR;
+                const double nABx=-nBAx,nABy=-nBAy,nABz=-nBAz;
+                const double vj2=B.vx*B.vx+B.vy*B.vy+B.vz*B.vz;
+                const double vivj=A.vx*B.vx+A.vy*B.vy+A.vz*B.vz;
+                const double nABvB=nABx*B.vx+nABy*B.vy+nABz*B.vz;
+                double potentialA=0.0,potentialB=0.0;
+                for(int k=0;k<n;++k) {
+                    if(k!=i) {
+                        const double dx=b[k].x-A.x,dy=b[k].y-A.y,dz=b[k].z-A.z;
+                        const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
+                        if(d>0.0) potentialA+=b[k].m/d;
+                    }
+                    if(k!=j) {
+                        const double dx=b[k].x-B.x,dy=b[k].y-B.y,dz=b[k].z-B.z;
+                        const double d=std::sqrt(dx*dx+dy*dy+dz*dz);
+                        if(d>0.0) potentialB+=b[k].m/d;
+                    }
+                }
+                const double aBdotR=rBAx*nx[j]+rBAy*ny[j]+rBAz*nz[j];
+                const double scalar=vi2+2.0*vj2-4.0*vivj-1.5*nABvB*nABvB-4.0*potentialA-potentialB+0.5*aBdotR;
+                const double velProj=nABx*(4.0*A.vx-3.0*B.vx)+nABy*(4.0*A.vy-3.0*B.vy)+nABz*(4.0*A.vz-3.0*B.vz);
+                const double factor=B.m*invR2*invC2,pairFactor=factor*scalar,velFactor=factor*velProj,accFactor=3.5*B.m*invR*invC2;
+                kadd(w.sx,w.cx,i,pairFactor*nBAx+velFactor*(A.vx-B.vx)+accFactor*nx[j]);
+                kadd(w.sy,w.cy,i,pairFactor*nBAy+velFactor*(A.vy-B.vy)+accFactor*ny[j]);
+                kadd(w.sz,w.cz,i,pairFactor*nBAz+velFactor*(A.vz-B.vz)+accFactor*nz[j]);
+            }
+        }
+    }
 }
-
 bool collision_found(const std::vector<Body>& b, int step, int substep) {
     const int n = static_cast<int>(b.size());
     for (int i = 0; i < n; ++i) {
@@ -449,7 +483,7 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_enabled=True):
+def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise"):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
@@ -468,10 +502,14 @@ def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_enabled
     cpp_path = OUTPUT / "simulator.cpp"
     length_per_sim_unit_m = AU_KM * 1000.0 / SIM_UNITS_PER_AU
     c_sim = (299792458.0 * SECONDS_PER_SIM_UNIT / length_per_sim_unit_m
-             if relativistic_enabled else 1.0e150)
+             if relativistic_model != "newtonian" else 1.0e150)
+    mode_id = {"newtonian": 0, "pairwise": 1, "eih": 2}[relativistic_model]
     cpp_source = CPP_SOURCE.replace(
         "constexpr double C_SIM = 0.0;",
         f"constexpr double C_SIM = {c_sim:.17g};",
+    ).replace(
+        "constexpr int RELATIVITY_MODE = 1; // 0 Newtonian, 1 pairwise Sun-planet 1PN, 2 full N-body EIH 1PN",
+        f"constexpr int RELATIVITY_MODE = {mode_id};",
     ).replace(
         "constexpr bool SKIP_MOON_MOON_COLLISIONS = false;",
         f"constexpr bool SKIP_MOON_MOON_COLLISIONS = {'true' if not moon_gravity_enabled else 'false'};",
@@ -614,12 +652,14 @@ def main():
         "--compare-satellite-system-barycentres", action="store_true",
         help="keep full moon gravity and compare simulated mass-weighted planetary-system barycentres with JPL system barycentres",
     )
-    parser.add_argument(
-        "--newtonian-control", action="store_true",
-        help="disable the pairwise solar 1PN term for a matched Newtonian control run",
-    )
+    relativistic = parser.add_mutually_exclusive_group()
+    relativistic.add_argument("--newtonian-control", action="store_true",
+        help="disable all relativistic corrections for a matched Newtonian control run")
+    relativistic.add_argument("--eih-1pn", action="store_true",
+        help="use full N-body Einstein-Infeld-Hoffmann 1PN equations in harmonic barycentric coordinates")
     args = parser.parse_args()
-    relativistic_enabled = not args.newtonian_control
+    relativistic_model = "newtonian" if args.newtonian_control else ("eih" if args.eih_1pn else "pairwise")
+    relativistic_enabled = relativistic_model != "newtonian"
     planetary_system_barycentres = args.planetary_system_barycentres
     compare_satellite_system_barycentres = args.compare_satellite_system_barycentres
     compare_system_barycentres = (
@@ -669,7 +709,7 @@ def main():
 
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
         payload, steps, moon_gravity_enabled=moon_gravity_enabled,
-        relativistic_enabled=relativistic_enabled,
+        relativistic_model=relativistic_model,
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -875,10 +915,12 @@ def main():
                 if not moon_gravity_enabled else
                 "physical-radius overlap check at the simulator's collision-check points; run aborts if an overlap occurs"
             ),
-            "relativistic_model": (
-                "disabled for matched Newtonian control" if not relativistic_enabled else
-                "conservative pairwise 1PN Sun-planet correction in harmonic coordinates using the finite-mass-ratio two-body relative acceleration; all other interactions remain Newtonian; this is not the complete N-body PPN/EIH model"
-            ),
+            "relativistic_model": {
+                "newtonian": "disabled for matched Newtonian control",
+                "pairwise": "conservative pairwise 1PN Sun-planet correction in harmonic coordinates; all other interactions remain Newtonian",
+                "eih": "full N-body Einstein-Infeld-Hoffmann 1PN point-mass equations in harmonic barycentric coordinates; acceleration-dependent terms evaluated with Newtonian accelerations",
+            }[relativistic_model],
+            "relativistic_model_id": relativistic_model,
             "relativistic_correction_enabled": relativistic_enabled,
             "speed_of_light_sim_units": 299792458.0 * SECONDS_PER_SIM_UNIT / (AU_KM * 1000.0 / SIM_UNITS_PER_AU),
         },
@@ -918,7 +960,7 @@ def main():
            "moon gravity enabled" if moon_gravity_enabled else
            "moon gravity disabled (massless test particles)")
         + "; gravitational softening = 0",
-        f"- Relativistic correction: {'pairwise 1PN Sun-planet' if relativistic_enabled else 'disabled (Newtonian control)' }",
+        f"- Relativistic correction: { {'newtonian': 'disabled (Newtonian control)', 'pairwise': 'pairwise 1PN Sun-planet', 'eih': 'full N-body EIH 1PN'}[relativistic_model] }",
         f"- Integration: KDK/leapfrog, eight substeps (substep dt {OUTER_DT/SUBSTEPS:.6g} simulator units); {total_steps:,} outer steps; {total_steps*SUBSTEPS*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
