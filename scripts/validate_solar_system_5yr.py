@@ -271,6 +271,7 @@ CPP_SOURCE = r"""
 
 constexpr double C_SIM = 0.0;
 constexpr int RELATIVITY_MODE = 1; // 0 Newtonian, 1 pairwise Sun-planet 1PN, 2 full N-body EIH 1PN
+constexpr int ZONAL_MODE = 0;
 constexpr bool SKIP_MOON_MOON_COLLISIONS = false;
 
 struct Body {
@@ -297,6 +298,107 @@ bool is_planet_name(const std::string& name) {
            name == "Uranus" || name == "Neptune";
 }
 
+
+struct ZonalField {
+    const char* name;
+    double radiusKm;
+    double J[6]; // J2, J4, J6, J8, J10, J12
+    double pole[3]; // fixed inertial pole in the simulator's J2000 ecliptic frame
+};
+
+// Reference radii and zonal coefficients are dimensionless and use the
+// source-specific reference radius. Pole vectors are transformed from the
+// NAIF pck00011.tpc J2000 equatorial pole directions into J2000 ecliptic axes.
+// Coefficients: Earth/Mars (standard gravity fields), Jupiter (DUR2020),
+// Saturn (Cassini Grand Finale), Uranus (current satellite/ring solution),
+// Neptune (Voyager-derived field).
+const ZonalField* find_zonal_field(const std::string& name) {
+    static const ZonalField fields[] = {
+        {"Earth", 6378.1363, { 1.08262668e-3, -1.61962159e-6, 5.406812e-7, 0.0, 0.0, 0.0 },
+         { 0.0026228414099327755, -0.3977830512407463, 0.9174757570903660 }},
+        {"Mars", 3396.2, { 1.96045e-3, 0.0, 0.0, 0.0, 0.0, 0.0 },
+         { 0.42722008864457056, -0.6859615696041573, 0.5890158918779070 }},
+        {"Jupiter", 71492.0, { 1.46965735e-2, -5.866085e-4, 3.42007e-5,
+                                  -2.422e-6, 1.81e-7, 6.2e-8 },
+         { -0.014614957605593297, -0.7538327636747093, 0.6569037733372648 }},
+        {"Saturn", 60330.0, { 1.6290573e-2, -9.35314e-4, 8.6340e-5,
+                                 -1.4624e-5, 4.672e-6, -9.97e-7 },
+         { 0.08550546040740652, -0.3280579714664731, 0.9407798805235049 }},
+        {"Uranus", 25559.0, { 3.508967e-3, -3.5793e-5, 5.75e-7, 0.0, 0.0, 0.0 },
+         { -0.21199958153779858, -0.7597382725014462, -0.6146982468856705 }},
+        {"Neptune", 25225.0, { 3.40843e-3, -3.340e-5, 0.0, 0.0, 0.0, 0.0 },
+         { 0.355883256858649, -0.8540307478568417, 0.3794451069690641 }}
+    };
+    for (const auto& field : fields) if (name == field.name) return &field;
+    return nullptr;
+}
+
+void add_planetary_zonal_harmonics(const std::vector<Body>& b, Work& w) {
+    const int n = static_cast<int>(b.size());
+    const double kmPerSimUnit = 149597870.7 / 5000.0;
+    for (int p = 0; p < n; ++p) {
+        const ZonalField* field = find_zonal_field(b[p].name);
+        if (!field || !(b[p].m > 0.0)) continue;
+        const double mu = b[p].m;
+        const double radius = field->radiusKm / kmPerSimUnit;
+        const double kx = field->pole[0], ky = field->pole[1], kz = field->pole[2];
+        for (int i = 0; i < n; ++i) {
+            if (i == p) continue;
+            const double rx = b[i].x - b[p].x;
+            const double ry = b[i].y - b[p].y;
+            const double rz = b[i].z - b[p].z;
+            const double r2 = rx*rx + ry*ry + rz*rz;
+            if (!(r2 > 0.0)) continue;
+            const double r = std::sqrt(r2), invR = 1.0/r;
+            const double ex = rx*invR, ey = ry*invR, ez = rz*invR;
+            const double sinLat = std::max(-1.0, std::min(1.0, ex*kx + ey*ky + ez*kz));
+            const double cosLat = std::sqrt(std::max(0.0, 1.0 - sinLat*sinLat));
+            const double ratio = radius*invR, ratio2 = ratio*ratio;
+            double ratioPower = ratio2;
+            double p0 = 1.0, p1 = sinLat;
+            double dp0 = 0.0, dp1 = 1.0;
+            double radialSum = 0.0, latitudeSum = 0.0;
+            for (int degree = 2; degree <= 12; ++degree) {
+                const double pn = ((2.0*degree - 1.0)*sinLat*p1 - (degree - 1.0)*p0) / degree;
+                const double dpn = ((2.0*degree - 1.0)*(p1 + sinLat*dp1) - (degree - 1.0)*dp0) / degree;
+                if ((degree % 2) == 0) {
+                    const double J = field->J[degree/2 - 1];
+                    if (J != 0.0) {
+                        radialSum += (degree + 1.0)*J*ratioPower*pn;
+                        latitudeSum += J*ratioPower*cosLat*dpn;
+                    }
+                    ratioPower *= ratio2;
+                }
+                p0 = p1; p1 = pn;
+                dp0 = dp1; dp1 = dpn;
+            }
+            const double common = mu/r2;
+            const double radialAcceleration = common*radialSum;
+            const double latitudeAcceleration = -common*latitudeSum;
+            double ax = radialAcceleration*ex;
+            double ay = radialAcceleration*ey;
+            double az = radialAcceleration*ez;
+            if (cosLat > 1.0e-12) {
+                const double lx = (kx - sinLat*ex)/cosLat;
+                const double ly = (ky - sinLat*ey)/cosLat;
+                const double lz = (kz - sinLat*ez)/cosLat;
+                ax += latitudeAcceleration*lx;
+                ay += latitudeAcceleration*ly;
+                az += latitudeAcceleration*lz;
+            }
+            kadd(w.sx, w.cx, i, ax);
+            kadd(w.sy, w.cy, i, ay);
+            kadd(w.sz, w.cz, i, az);
+            // Apply the equal-and-opposite reaction to the extended planet
+            // so the added force does not translate the system COM.
+            const double reaction = -b[i].m/mu;
+            kadd(w.sx, w.cx, p, reaction*ax);
+            kadd(w.sy, w.cy, p, reaction*ay);
+            kadd(w.sz, w.cz, p, reaction*az);
+        }
+    }
+}
+
 void acceleration(const std::vector<Body>& b, Work& w) {
     const int n=static_cast<int>(b.size());
     std::fill(w.sx.begin(),w.sx.end(),0.0); std::fill(w.sy.begin(),w.sy.end(),0.0); std::fill(w.sz.begin(),w.sz.end(),0.0);
@@ -313,6 +415,7 @@ void acceleration(const std::vector<Body>& b, Work& w) {
             kadd(w.sx,w.cx,j,-a.m*f*dx); kadd(w.sy,w.cy,j,-a.m*f*dy); kadd(w.sz,w.cz,j,-a.m*f*dz);
         }
     }
+    if(ZONAL_MODE==1) add_planetary_zonal_harmonics(b, w);
     if(RELATIVITY_MODE==1) {
     // Add the leading conservative 1PN correction for each Sun-planet pair.
     // The correction is evaluated from the relative two-body state in harmonic
@@ -514,7 +617,7 @@ int main(int argc, char** argv) {
 """
 
 
-def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise", substeps=SUBSTEPS):
+def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="pairwise", substeps=SUBSTEPS, planetary_zonal_harmonics=False):
     input_path = OUTPUT / "initial.csv"
     with input_path.open("w", encoding="utf-8") as f:
         for body in payload["bodies"]:
@@ -541,6 +644,9 @@ def write_inputs(payload, steps, moon_gravity_enabled=True, relativistic_model="
     ).replace(
         "constexpr int RELATIVITY_MODE = 1; // 0 Newtonian, 1 pairwise Sun-planet 1PN, 2 full N-body EIH 1PN",
         f"constexpr int RELATIVITY_MODE = {mode_id};",
+    ).replace(
+        "constexpr int ZONAL_MODE = 0;",
+        f"constexpr int ZONAL_MODE = {1 if planetary_zonal_harmonics else 0};",
     ).replace(
         "const double DT = 0.01, sub = 8, dt = DT/sub, h = dt/2.0;",
         f"const double DT = 0.01, sub = {substeps}, dt = DT/sub, h = dt/2.0;",
@@ -827,6 +933,10 @@ def main():
     relativistic.add_argument("--eih-1pn", action="store_true",
         help="use full N-body Einstein-Infeld-Hoffmann 1PN equations in harmonic barycentric coordinates")
     parser.add_argument(
+        "--planetary-zonal-harmonics", action="store_true",
+        help="include static axisymmetric planetary gravity harmonics (available J2-J12 coefficients)",
+    )
+    parser.add_argument(
         "--align-system-barycentres-to-de441", action="store_true",
         help="rigidly translate and boost each planet-plus-included-moons group to direct DE441 initial conditions",
     )
@@ -919,6 +1029,7 @@ def main():
         payload, steps, moon_gravity_enabled=moon_gravity_enabled,
         relativistic_model=relativistic_model,
         substeps=args.substeps,
+        planetary_zonal_harmonics=args.planetary_zonal_harmonics,
     )
     run_start = time.time()
     completed = subprocess.run(
@@ -1217,6 +1328,16 @@ def main():
                 "planet-plus-known-massive-moons barycentres" if compare_system_barycentres
                 else "individual planet centres"
             ),
+            "planetary_zonal_harmonics_enabled": args.planetary_zonal_harmonics,
+            "planetary_zonal_harmonics_model": (
+                "static axisymmetric zonal fields: Earth/Mars J2, Jupiter J2-J12, "
+                "Saturn J2-J12, Uranus J2/J4/J6, Neptune J2/J4; fixed 2026 J2000-ecliptic poles"
+                if args.planetary_zonal_harmonics else "disabled (point-mass planetary fields)"
+            ),
+            "planetary_zonal_harmonics_limitations": (
+                "no tesseral harmonics, tidal dissipation, time-varying tides, or spin-state evolution"
+                if args.planetary_zonal_harmonics else None
+            ),
             "gravitational_softening": 0.0,
             "integrator": "KDK/leapfrog, exact simulator update order",
             "outer_dt_sim_units": OUTER_DT,
@@ -1307,6 +1428,7 @@ def main():
            "moon gravity disabled (massless test particles)")
         + "; gravitational softening = 0",
         f"- Relativistic correction: { {'newtonian': 'disabled (Newtonian control)', 'pairwise': 'pairwise 1PN Sun-planet', 'eih': 'full N-body EIH 1PN'}[relativistic_model] }",
+        f"- Planetary zonal harmonics: {'enabled (static J2-J12 fields where tabulated)' if args.planetary_zonal_harmonics else 'disabled (point-mass fields)'}",
         f"- Integration: KDK/leapfrog, {args.substeps} substeps (substep dt {OUTER_DT/args.substeps:.6g} simulator units); {total_steps:,} outer steps; {total_steps*args.substeps*2:,} force evaluations",
         f"- Initial reference alignment: max position difference {initial_error_max:.6g} km",
         f"- Position error (all bodies/checkpoints): median {median(all_pos):.6g} km; p95 {percentile(all_pos,0.95):.6g} km; max {max(all_pos):.6g} km",
