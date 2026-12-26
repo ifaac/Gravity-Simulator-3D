@@ -547,9 +547,7 @@ if(edited("name"))sel.name=$("name").value;
 if(moved){sel.x=+$("x").value||0;sel.y=+$("y").value||0;sel.z=+$("z").value||0}
 if(moved||massChanged){
  holdCamera(before);
- var c=com(),sampleIndex=sel.tr.length;
- if(moved){if(!sel.trailBreaks)sel.trailBreaks=[];sel.trailBreaks.push(sampleIndex)}
- comTrailBreaks.push(sampleIndex);
+ var c=com();
  bodies.forEach(function(b){if(!b.tr)b.tr=[];b.tr.push([b.x,b.y,b.z,c.x,c.y,c.z])});
  if(moved&&$("follow").value==="sel"&&fsel()===sel){followOffset={x:0,y:0,z:0};view.cx=sel.x;view.cy=sel.y;view.cz=sel.z}
 }
