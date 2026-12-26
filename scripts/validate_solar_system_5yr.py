@@ -763,6 +763,7 @@ def main():
     ]
     planet_center_position_errors = {name: [] for name in planet_center_names}
     planet_center_velocity_errors = {name: [] for name in planet_center_names}
+    planetary_system_error_vectors = {name: [] for name in planet_center_names}
     rows_by_name = {b["name"]: b for b in payload["bodies"]}
     initial_error_max = 0.0
 
@@ -774,7 +775,7 @@ def main():
             # Record each planet's centre independently of its planet-moon
             # system barycentre. This preserves the reflex displacement caused
             # by its moons instead of replacing the planet state with the COM.
-            if name in planet_center_position_errors:
+            if name in planet_center_position_errors and not planetary_system_barycentres:
                 center_ref = references[name][idx]
                 center_model_p = [
                     state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)
@@ -811,6 +812,8 @@ def main():
             ]
             delta_v = [(model_v[k]-ref[k+3])*AU_KM/86400.0 for k in range(3)]
             v_err = norm(delta_v)
+            if name in planetary_system_error_vectors:
+                planetary_system_error_vectors[name].append((delta_p, delta_v))
             position_errors[name].append(p_err)
             velocity_errors[name].append(v_err)
             if idx == 0:
@@ -862,6 +865,8 @@ def main():
 
     planet_centres = {}
     for name, errors in planet_center_position_errors.items():
+        if not errors:
+            continue
         max_idx = max(range(len(errors)), key=errors.__getitem__)
         velocity_errors_for_planet = planet_center_velocity_errors[name]
         planet_centres[name] = {
@@ -881,6 +886,8 @@ def main():
         writer.writerow([
             "day_since_start", "planet",
             "comparison_position_error_km", "comparison_velocity_error_km_s",
+            "error_x_km", "error_y_km", "error_z_km",
+            "velocity_error_x_km_s", "velocity_error_y_km_s", "velocity_error_z_km_s",
             "planet_centre_position_error_km", "planet_centre_velocity_error_km_s",
         ])
         for idx, step in enumerate(steps):
@@ -890,8 +897,10 @@ def main():
                     f"{day:.9f}", name,
                     f"{position_errors[name][idx]:.12g}",
                     f"{velocity_errors[name][idx]:.12g}",
-                    f"{planet_center_position_errors[name][idx]:.12g}",
-                    f"{planet_center_velocity_errors[name][idx]:.12g}",
+                    *[f"{x:.12g}" for x in planetary_system_error_vectors[name][idx][0]],
+                    *[f"{x:.12g}" for x in planetary_system_error_vectors[name][idx][1]],
+                    f"{planet_center_position_errors[name][idx]:.12g}" if planet_center_position_errors[name] else "",
+                    f"{planet_center_velocity_errors[name][idx]:.12g}" if planet_center_velocity_errors[name] else "",
                 ])
 
     report = {
@@ -967,6 +976,14 @@ def main():
         },
         "planets": group_summary("planet"),
         "planet_centres": planet_centres,
+        "planet_centres_reference_applicable": not planetary_system_barycentres,
+        "planetary_system_error_vectors": {
+            name: [
+                {"position_error_km_xyz": pos, "velocity_error_km_s_xyz": vel}
+                for pos, vel in samples
+            ]
+            for name, samples in planetary_system_error_vectors.items()
+        },
         "planet_error_history_csv": history_csv.name,
         "moons": group_summary("moon"),
         "sun": per_body["Sun"],
@@ -1028,7 +1045,9 @@ def main():
         )
     summary += [
         "",
-        "## Individual planet-centre accuracy (not planet-system barycentres)",
+        ("## Individual planet-centre accuracy (not planet-system barycentres)"
+         if not planetary_system_barycentres else
+         "## Individual planet-centre accuracy omitted (host coordinates are planetary-system barycentres)"),
         "",
         "| Planet | Initial position error (km) | Final position error (km) | Maximum position error (km) | Day of maximum | Initial velocity error (km/s) | Final velocity error (km/s) |",
         "|---|---:|---:|---:|---:|---:|---:|",
