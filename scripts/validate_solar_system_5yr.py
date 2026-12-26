@@ -659,6 +659,141 @@ def reference_satellite_system_barycentres(references, physical_masses, groups):
     return result
 
 
+def align_payload_system_barycentres_to_de441(
+    payload, physical_masses, groups, references, direct_references, times
+):
+    """Rigidly translate and boost each planetary system to its direct DE441 barycentre."""
+    if set(direct_references) != set(SYSTEM_BARYCENTRE_IDS):
+        raise RuntimeError("DE441 alignment requires references for all eight planetary systems")
+
+    result = dict(payload)
+    result["bodies"] = [dict(body) for body in payload["bodies"]]
+    by_name = {body["name"]: body for body in result["bodies"]}
+    raw_states = reference_satellite_system_barycentres(references, physical_masses, groups)
+    aligned_references = {
+        name: [list(state) for state in states] for name, states in references.items()
+    }
+    total_mass = math.fsum(physical_masses.values())
+    if not math.isfinite(total_mass) or total_mass <= 0.0:
+        raise RuntimeError("Invalid total mass while aligning DE441 system barycentres")
+
+    systems = {}
+    for host, target_id in SYSTEM_BARYCENTRE_IDS.items():
+        members = [host] + list(groups.get(host, []))
+        missing = [name for name in members if name not in by_name or name not in physical_masses]
+        if missing:
+            raise RuntimeError(host + ": missing alignment members: " + ", ".join(missing))
+        raw = raw_states[host][0] if host in raw_states else references[host][0]
+        target = direct_references[host][0]
+        dp = [target[k] - raw[k] for k in range(3)]
+        dv = [target[k + 3] - raw[k + 3] for k in range(3)]
+        group_mass = math.fsum(physical_masses[name] for name in members)
+
+        # A common translation and boost preserves every internal relative state.
+        for name in members:
+            body = by_name[name]
+            for k, field in enumerate(("x", "y", "z")):
+                body[field] += dp[k] * SIM_UNITS_PER_AU
+            for k, field in enumerate(("vx", "vy", "vz")):
+                body[field] += dv[k] * VELOCITY_FACTOR
+            for sample_index, sample_time in enumerate(times):
+                elapsed_days = (sample_time - EPOCH).total_seconds() / 86400.0
+                state = aligned_references[name][sample_index]
+                for k in range(3):
+                    state[k] += dp[k] + dv[k] * elapsed_days
+                    state[k + 3] += dv[k]
+
+        systems[host] = {
+            "de441_target_id": target_id,
+            "members": members,
+            "mass_units": group_mass,
+            "raw_constructed_position_error_km": norm([
+                (raw[k] - target[k]) * AU_KM for k in range(3)
+            ]),
+            "raw_constructed_velocity_error_km_s": norm([
+                (raw[k + 3] - target[k + 3]) * AU_KM / 86400.0 for k in range(3)
+            ]),
+            "applied_position_shift_km_xyz": [value * AU_KM for value in dp],
+            "applied_position_shift_km": norm([value * AU_KM for value in dp]),
+            "applied_velocity_shift_km_s_xyz": [
+                value * AU_KM / 86400.0 for value in dv
+            ],
+            "applied_velocity_shift_km_s": norm([
+                value * AU_KM / 86400.0 for value in dv
+            ]),
+        }
+
+    # Restore a global barycentric coordinate frame after shifting the systems.
+    recenter_position = [
+        math.fsum(physical_masses[b["name"]] * b[field] for b in result["bodies"]) / total_mass
+        for field in ("x", "y", "z")
+    ]
+    recenter_velocity = [
+        math.fsum(physical_masses[b["name"]] * b[field] for b in result["bodies"]) / total_mass
+        for field in ("vx", "vy", "vz")
+    ]
+    for body in result["bodies"]:
+        for k, field in enumerate(("x", "y", "z")):
+            body[field] -= recenter_position[k]
+        for k, field in enumerate(("vx", "vy", "vz")):
+            body[field] -= recenter_velocity[k]
+    result["comPositionAU"] = [
+        payload["comPositionAU"][k] + recenter_position[k] / SIM_UNITS_PER_AU
+        for k in range(3)
+    ]
+    result["comVelocityAUPerDay"] = [
+        payload["comVelocityAUPerDay"][k] + recenter_velocity[k] / VELOCITY_FACTOR
+        for k in range(3)
+    ]
+
+    # Verify the full model state against DE441 after the global recenter.
+    position_residuals = []
+    velocity_residuals = []
+    for host in SYSTEM_BARYCENTRE_IDS:
+        members = [host] + list(groups.get(host, []))
+        group_mass = math.fsum(physical_masses[name] for name in members)
+        actual = []
+        for k, field in enumerate(("x", "y", "z")):
+            actual.append(math.fsum(
+                physical_masses[name] * (
+                    by_name[name][field] / SIM_UNITS_PER_AU + result["comPositionAU"][k]
+                ) for name in members
+            ) / group_mass)
+        for k, field in enumerate(("vx", "vy", "vz")):
+            actual.append(math.fsum(
+                physical_masses[name] * (
+                    by_name[name][field] / VELOCITY_FACTOR + result["comVelocityAUPerDay"][k]
+                ) for name in members
+            ) / group_mass)
+        target = direct_references[host][0]
+        pos_residual = [(actual[k] - target[k]) * AU_KM for k in range(3)]
+        vel_residual = [
+            (actual[k + 3] - target[k + 3]) * AU_KM / 86400.0 for k in range(3)
+        ]
+        systems[host]["post_alignment_position_residual_km_xyz"] = pos_residual
+        systems[host]["post_alignment_position_residual_km"] = norm(pos_residual)
+        systems[host]["post_alignment_velocity_residual_km_s_xyz"] = vel_residual
+        systems[host]["post_alignment_velocity_residual_km_s"] = norm(vel_residual)
+        position_residuals.append(norm(pos_residual))
+        velocity_residuals.append(norm(vel_residual))
+
+    alignment = {
+        "method": "Rigid translation and velocity boost of every planet and its included massive moons; internal relative states preserved; global COM recentered.",
+        "target": "Direct JPL Horizons DE441 planetary-system barycentres, IDs 1 through 8",
+        "systems": systems,
+        "max_initial_position_residual_km": max(position_residuals),
+        "max_initial_velocity_residual_km_s": max(velocity_residuals),
+        "global_recenter_position_km_xyz": [
+            value / SIM_UNITS_PER_AU * AU_KM for value in recenter_position
+        ],
+        "global_recenter_velocity_km_s_xyz": [
+            value / VELOCITY_FACTOR * AU_KM / 86400.0 for value in recenter_velocity
+        ],
+    }
+    return result, aligned_references, alignment
+
+
+
 def simulated_satellite_system_barycentre(sim, host, moon_names, physical_masses):
     """Build one simulated planet+massive-moon barycentric state."""
     members = [host] + moon_names
@@ -692,10 +827,16 @@ def main():
     relativistic.add_argument("--eih-1pn", action="store_true",
         help="use full N-body Einstein-Infeld-Hoffmann 1PN equations in harmonic barycentric coordinates")
     parser.add_argument(
+        "--align-system-barycentres-to-de441", action="store_true",
+        help="rigidly translate and boost each planet-plus-included-moons group to direct DE441 initial conditions",
+    )
+    parser.add_argument(
         "--substeps", type=int, default=SUBSTEPS,
         help="number of KDK substeps per outer step (for convergence tests)",
     )
     args = parser.parse_args()
+    if args.align_system_barycentres_to_de441 and not args.compare_satellite_system_barycentres:
+        parser.error("--align-system-barycentres-to-de441 requires --compare-satellite-system-barycentres")
     if args.substeps < 1 or args.substeps > 128:
         parser.error("--substeps must be between 1 and 128")
     relativistic_model = "newtonian" if args.newtonian_control else ("eih" if args.eih_1pn else "pairwise")
@@ -735,6 +876,19 @@ def main():
     direct_system_barycentre_references = (
         fetch_system_barycentre_references(times) if compare_system_barycentres else {}
     )
+    alignment_info = None
+    aligned_references = references
+    if args.align_system_barycentres_to_de441:
+        payload, aligned_references, alignment_info = align_payload_system_barycentres_to_de441(
+            payload, physical_masses, system_groups, references,
+            direct_system_barycentre_references, times,
+        )
+        print(
+            "Aligned planetary-system initial states to direct DE441; maximum residual "
+            + str(alignment_info["max_initial_position_residual_km"]) + " km, "
+            + str(alignment_info["max_initial_velocity_residual_km_s"]) + " km/s",
+            flush=True,
+        )
     if planetary_system_barycentres:
         payload = payload_at_satellite_system_barycentres(
             payload, physical_masses, system_groups
@@ -753,6 +907,13 @@ def main():
     direct_ref_file.write_text(json.dumps(
         direct_system_barycentre_references, separators=(",", ":")
     ), encoding="utf-8")
+    if alignment_info is not None:
+        (OUTPUT / "aligned_reference_vectors.json").write_text(
+            json.dumps(aligned_references, separators=(",", ":")), encoding="utf-8"
+        )
+        (OUTPUT / "system_barycentre_alignment.json").write_text(
+            json.dumps(alignment_info, indent=2), encoding="utf-8"
+        )
 
     initial_path, checkpoints_path, binary, trajectory_path = write_inputs(
         payload, steps, moon_gravity_enabled=moon_gravity_enabled,
@@ -830,7 +991,7 @@ def main():
             # system barycentre. This preserves the reflex displacement caused
             # by its moons instead of replacing the planet state with the COM.
             if name in planet_center_position_errors and not planetary_system_barycentres:
-                center_ref = references[name][idx]
+                center_ref = aligned_references[name][idx] if alignment_info is not None else references[name][idx]
                 center_model_p = [
                     state[k]/SIM_UNITS_PER_AU + p_offset[k] for k in range(3)
                 ]
@@ -846,11 +1007,16 @@ def main():
                     for k in range(3)
                 ]
                 planet_center_velocity_errors[name].append(norm(center_delta_v))
-            ref = (
-                system_reference_states[name][idx]
-                if compare_system_barycentres and name in system_reference_states
-                else references[name][idx]
-            )
+            if alignment_info is not None and name in direct_system_barycentre_references:
+                ref = direct_system_barycentre_references[name][idx]
+            elif alignment_info is not None:
+                ref = aligned_references[name][idx]
+            else:
+                ref = (
+                    system_reference_states[name][idx]
+                    if compare_system_barycentres and name in system_reference_states
+                    else references[name][idx]
+                )
             comparison_state = state
             if compare_satellite_system_barycentres and name in system_groups:
                 comparison_state = simulated_satellite_system_barycentre(
@@ -1043,8 +1209,11 @@ def main():
             ),
             "planetary_system_barycentres": planetary_system_barycentres,
             "full_mass_system_barycentre_comparison": compare_satellite_system_barycentres,
+            "system_barycentre_alignment_enabled": alignment_info is not None,
             "satellite_system_groups": system_groups,
             "planetary_reference_mode": (
+                "direct JPL DE441 planetary-system barycentres with aligned satellite references"
+                if alignment_info is not None else
                 "planet-plus-known-massive-moons barycentres" if compare_system_barycentres
                 else "individual planet centres"
             ),
@@ -1108,6 +1277,9 @@ def main():
             for name, samples in direct_system_barycentre_error_vectors.items()
         },
         "constructed_reference_barycentre_offsets": constructed_reference_barycentre_offsets,
+        "system_barycentre_alignment": alignment_info,
+        "system_barycentre_alignment_file": "system_barycentre_alignment.json" if alignment_info is not None else None,
+        "aligned_reference_vectors_file": "aligned_reference_vectors.json" if alignment_info is not None else None,
         "direct_system_barycentre_position_error_final_km": {
             name: values[-1] for name, values in direct_system_barycentre_position_errors.items()
         },
@@ -1148,6 +1320,14 @@ def main():
         "| Body | Class | Final position error (km) | Max error (km) | Final velocity error (km/s) |",
         "|---|---|---:|---:|---:|",
     ]
+    if alignment_info is not None:
+        summary += [
+            "- DE441 initial alignment maximum position residual: "
+            + str(alignment_info["max_initial_position_residual_km"]) + " km",
+            "- DE441 initial alignment maximum velocity residual: "
+            + str(alignment_info["max_initial_velocity_residual_km_s"]) + " km/s",
+            "- Each planet and included massive moons received one rigid translation and velocity boost; internal relative states were preserved.",
+        ]
     for name, info in sorted(per_body.items(), key=lambda item: item[1]["position_error_km_final"], reverse=True)[:20]:
         summary.append(
             f"| {name} | {info['kind']} | {info['position_error_km_final']:.6g} | "
@@ -1196,6 +1376,22 @@ def main():
             f"{info['velocity_error_km_s_initial']:.9g} | "
             f"{info['velocity_error_km_s_final']:.6g} |"
         )
+    if alignment_info is not None:
+        summary += [
+            "",
+            "## Applied rigid alignment at the initial epoch",
+            "",
+            "| Planet | Included bodies | Position shift (km) | Velocity shift (km/s) | Residual after alignment (km) |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for host in sorted(alignment_info["systems"]):
+            item = alignment_info["systems"][host]
+            summary.append(
+                "| " + host + " | " + str(len(item["members"])) + " | "
+                + str(item["applied_position_shift_km"]) + " | "
+                + str(item["applied_velocity_shift_km_s"]) + " | "
+                + str(item["post_alignment_position_residual_km"]) + " |"
+            )
     if direct_system_barycentre_references:
         summary += [
             "",
