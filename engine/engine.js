@@ -147,9 +147,13 @@ var sx=mx*b.right[0]+my*b.up[0],sy=mx*b.right[1]+my*b.up[1],sz=mx*b.right[2]+my*
 view.cx+=sx;view.cy+=sy;view.cz+=sz;
 if(mode!=="none"){followOffset.x+=sx;followOffset.y+=sy;followOffset.z+=sz}
 }
-/* Turn the camera around the active reference: barycentre in COM mode, selected/followed body in other modes. */
+/* Turn the camera around the first of these that applies:
+   1. the pivot already chosen for this drag;
+   2. COM mode near the Fit All zoom: the barycentre;
+   3. a selected body in view, or in follow mode the followed body in view;
+   4. the barycentre, if on screen (any zoom in COM mode; near Fit All zoom in free mode);
+   5. otherwise the body in view, so deep zoom does not swing it away. */
 function setCamera(yaw,pitch,roll){
-/* COM mode always rotates around the system barycentre; other modes use their own target. */
 var f=$("follow").value,m=com(),c=null;
 /* Keep one pivot for a whole drag, so another body cannot take over half way. */
 var kept=drag&&drag.pivot;
@@ -509,7 +513,7 @@ $("zeroMomentum").onclick=function(){
  clearTrailHistory();accOK=false;if(sel)fillForm();info();
 };
 $("add").onclick=function(){addBody(+$("x").value||0,+$("y").value||0,+$("z").value||0,+$("vx").value||0,+$("vy").value||0,+$("vz").value||0)};
-$("upd").onclick=function(){if(!sel)return;var before=com();sel.m=Math.max(+$("m").value||1,0.01);sel.name=$("name").value;sel.x=+$("x").value||0;sel.y=+$("y").value||0;sel.z=+$("z").value||0;sel.vx=+$("vx").value||0;sel.vy=+$("vy").value||0;sel.vz=+$("vz").value||0;var c=com();sel.tr=[[sel.x,sel.y,sel.z,c.x,c.y,c.z]];accOK=false;holdCamera(before);info()};
+$("upd").onclick=function(){if(!sel)return;var before=com(),oldMass=sel.m;sel.m=Math.max(+$("m").value||1,0.01);if(sel.m!==oldMass){var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}sel.name=$("name").value;sel.x=+$("x").value||0;sel.y=+$("y").value||0;sel.z=+$("z").value||0;sel.vx=+$("vx").value||0;sel.vy=+$("vy").value||0;sel.vz=+$("vz").value||0;var c=com();sel.tr=[[sel.x,sel.y,sel.z,c.x,c.y,c.z]];accOK=false;holdCamera(before);info()};
 $("del").onclick=function(){if(!sel)return;var before=com();bodies=bodies.filter(function(b){return b!==sel});holdCamera(before);sel=null;accOK=false;info()};
 $("bodyScale").oninput=function(){bodySizeScale=+this.value;$("bodyScaleVal").textContent=bodySizeScale.toFixed(1)+"×"};
 $("speed").oninput=syncSpeedUI;
@@ -525,7 +529,7 @@ $("theme").onclick=function(){nebulaOn=!nebulaOn};
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",colors);
 document.addEventListener("keydown",function(e){if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;if(e.code==="Space"){e.preventDefault();$("play").click()}else if(e.key==="f")$("fit").click()});
 window.addEventListener("resize",function(){resize()});
-new ResizeObserver(resize).observe(cv);
+var resizeQueued=false;new ResizeObserver(function(){if(resizeQueued)return;resizeQueued=true;requestAnimationFrame(function(){resizeQueued=false;resize()})}).observe(cv);
 
 colors();resize();syncCameraUI();syncSpeedUI();load(pre.value);requestAnimationFrame(loop);
 })();

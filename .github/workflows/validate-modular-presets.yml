@@ -3,11 +3,17 @@ name: Validate modular presets
 on:
   push:
     branches:
+      - main
       - feature-modular-presets
     paths:
       - "index.html"
       - "presets/**"
       - "data/**"
+      - "engine/**"
+      - "physics/**"
+      - "integrators/**"
+      - "ui/**"
+      - "bootstrap.js"
       - "scripts/build_standalone.py"
       - ".github/workflows/validate-modular-presets.yml"
 
@@ -36,7 +42,7 @@ jobs:
 
       - name: Check modular JavaScript syntax
         run: |
-          for file in data/*.js presets/*.js; do
+          for file in bootstrap.js data/*.js presets/*.js engine/*.js physics/*.js integrators/*.js ui/*.js; do
             node --check "$file"
           done
 

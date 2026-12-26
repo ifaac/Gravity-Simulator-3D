@@ -29,7 +29,7 @@ createCircularOrbit:function(q){
  if(!(q.radius>0)||!Number.isFinite(q.radius)||!Number.isFinite(q.G))throw new Error("Invalid circular-orbit parameters.");
  var v=Math.sqrt(q.G*q.center.m/q.radius);
  return q.mk(q.name,q.mass,q.center.x+q.radius*Math.cos(q.angle),q.center.y+q.radius*Math.sin(q.angle),
-  q.center.vx-v*Math.sin(q.angle),q.center.vy+v*Math.cos(q.angle),q.hue);
+  q.center.vx-v*Math.sin(q.angle),q.center.vy+v*Math.cos(q.angle),q.hue,q.center.z,q.center.vz);
 },
 computeAccelerations:function(q){
 var b=q.bodies,n=b.length,i,j,a,c,dx,dy,dz,d2,f,G=q.G,soft=q.softening;
