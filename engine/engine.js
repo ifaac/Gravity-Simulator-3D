@@ -38,7 +38,7 @@ function load(k){
  if(!physics.model||!window.GravityPhysicsModels[physics.model])throw new Error("Unavailable physics model: "+physics.model);
  var integration=settings.integration||{};
  if(!integration.method||!window.GravityIntegrators[integration.method])throw new Error("Unavailable integrator: "+integration.method);
- currentPreset=k;colorIndex=0;
+ currentPreset=k;colorIndex=0;comTrailBreaks=[];
  bodies=d.createBodies({mk:mk,G:physics.G,physics:physics,units:settings.units||{},orbit:function(c,n,m,r,a,h){return createPresetOrbit(c,n,m,r,a,h,physics)}});
  t=0;sel=null;followed=null;accOK=false;$("follow").value="none";
  followOffset={x:0,y:0,z:0};view.cx=0;view.cy=0;view.cz=0;backgroundPanX=0;backgroundPanY=0;
@@ -181,7 +181,7 @@ $("yawVal").textContent=Math.round(camera.yaw)+"°";$("pitchVal").textContent=Ma
 function resetCamera(top){if(top)setCamera(0,90,0);else setCamera(-25,60,0);
 var f=$("follow").value,c=(f==="sel"&&fsel())?fsel():com();view.cx=c.x;view.cy=c.y;view.cz=c.z;followOffset={x:0,y:0,z:0}}
 function recordTrailSamples(){var c=com();bodies.forEach(function(b){if(!b.tr)b.tr=[];b.tr.push([b.x,b.y,b.z,c.x,c.y,c.z])})}
-function clearTrailHistory(){var c=com();bodies.forEach(function(b){b.tr=[[b.x,b.y,b.z,c.x,c.y,c.z]]})}
+function clearTrailHistory(){var c=com();bodies.forEach(function(b){b.tr=[[b.x,b.y,b.z,c.x,c.y,c.z]];b.trailBreaks=null});comTrailBreaks=[]}
 /* Trail sample i of body b, expressed in the frame the camera is following. */
 function trailPoint(b,i){
 var p=b.tr[i],f=$("follow").value;
@@ -190,7 +190,19 @@ var fb=f==="sel"?fsel():null;
 if(fb){var r=fb.tr[fb.tr.length-b.tr.length+i];if(!r)return null;return[p[0]-r[0]+fb.x,p[1]-r[1]+fb.y,p[2]-r[2]+fb.z]}
 return p;
 }
-var com0={x:0,y:0,z:0};
+var com0={x:0,y:0,z:0},comTrailBreaks=[];
+function hasTrailBreak(b,a,i){return!!(b&&b.trailBreaks&&b.trailBreaks.some(function(k){return k>a&&k<=i}))}
+/* A break belongs to the body's own path, or to the current camera reference frame. */
+function trailSegmentBroken(b,a,i){
+ if(hasTrailBreak(b,a,i))return true;
+ var f=$("follow").value;
+ if(f==="com")return comTrailBreaks.some(function(k){return k>a&&k<=i});
+ if(f==="sel"){
+  var fb=fsel();
+  if(fb&&fb!==b){var offset=fb.tr.length-b.tr.length;return hasTrailBreak(fb,offset+a,offset+i)}
+ }
+ return false;
+}
 
 /* ---------- drawing ---------- */
 function colors(){var s=getComputedStyle(document.documentElement);C={sky:s.getPropertyValue("--sky").trim(),ink:s.getPropertyValue("--ink").trim(),mute:s.getPropertyValue("--mute").trim(),acc:s.getPropertyValue("--accent").trim(),star:s.getPropertyValue("--star").trim(),lit:s.getPropertyValue("--lit").trim(),bodyHueShift:parseFloat(s.getPropertyValue("--body-hue-shift"))||0,bodySaturation:s.getPropertyValue("--body-saturation").trim()||"90%",bodyLightness:s.getPropertyValue("--body-lightness").trim()||"66%",line:s.getPropertyValue("--line").trim()}}
@@ -387,8 +399,8 @@ ctx.lineWidth=1.35;ctx.lineJoin="round";
 bodies.forEach(function(b){var n=b.tr.length;if(n<2)return;ctx.strokeStyle=col(b,.58);ctx.beginPath();
 /* Keep the complete history in memory, but sample long paths for responsive rendering. */
 var stride=Math.pow(2,Math.max(0,Math.ceil(Math.log2((n-1)/3500)))),started=false,last=-1;
-for(var i=0;i<n;i+=stride){var w=trailPoint(b,i),p=w&&project3(w[0],w[1],w[2]);if(!p){started=false;continue}if(!started){ctx.moveTo(p.x,p.y);started=true}else ctx.lineTo(p.x,p.y);last=i}
-if(last!==n-1){var e=trailPoint(b,n-1),q=e&&project3(e[0],e[1],e[2]);if(q){if(!started)ctx.moveTo(q.x,q.y);else ctx.lineTo(q.x,q.y)}}ctx.stroke();
+for(var i=0;i<n;i+=stride){var w=trailPoint(b,i),p=w&&project3(w[0],w[1],w[2]);if(!p){started=false;continue}if(trailSegmentBroken(b,last,i))started=false;if(!started){ctx.moveTo(p.x,p.y);started=true}else ctx.lineTo(p.x,p.y);last=i}
+if(last!==n-1){var e=trailPoint(b,n-1),q=e&&project3(e[0],e[1],e[2]);if(q){if(!started||trailSegmentBroken(b,last,n-1))ctx.moveTo(q.x,q.y);else ctx.lineTo(q.x,q.y)}}ctx.stroke();
 });
 }
 /* Painter's order: draw farther visible body centres first, nearer ones last.
@@ -517,16 +529,23 @@ $("zeroMomentum").onclick=function(){
 };
 $("add").onclick=function(){addBody(+$("x").value||0,+$("y").value||0,+$("z").value||0,+$("vx").value||0,+$("vy").value||0,+$("vz").value||0)};
 $("upd").onclick=function(){if(!sel)return;
-var before=com(),oldMass=sel.m,moved=false;
+var before=com(),oldMass=sel.m,moved=false,massChanged=false;
 /* Apply only the boxes the user changed: the others still hold values from when the body was selected. */
 function edited(k){return $(k).value!==filled[k]}
-if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
+if(edited("m")){sel.m=Math.max(+$("m").value||1,0.01);massChanged=sel.m!==oldMass;var grow=Math.cbrt(sel.m/oldMass);["solidRadius","visualRadius","presetRadiusUnits"].forEach(function(key){if(sel[key]!=null)sel[key]*=grow})}
 if(edited("name"))sel.name=$("name").value;
 ["x","y","z"].forEach(function(k){if(edited(k)){sel[k]=+$(k).value||0;moved=true}});
 ["vx","vy","vz"].forEach(function(k){if(edited(k))sel[k]=+$(k).value||0});
-/* A teleport changes the path itself; restart trail history for the edited system. */
-if(moved)clearTrailHistory();
-accOK=false;holdCamera(before);fillForm();info()};
+/* Preserve old samples. Insert one synchronized state at the edit instant and
+   split any path whose body or camera reference frame jumps. */
+accOK=false;holdCamera(before);
+if(moved||massChanged){
+ var breakAt=sel.tr.length;
+ if(moved)(sel.trailBreaks||(sel.trailBreaks=[])).push(breakAt);
+ comTrailBreaks.push(breakAt);
+ recordTrailSamples();
+}
+fillForm();info()};
 $("del").onclick=function(){if(!sel)return;var before=com();bodies=bodies.filter(function(b){return b!==sel});holdCamera(before);sel=null;accOK=false;info()};
 $("bodyScale").oninput=function(){bodySizeScale=+this.value;$("bodyScaleVal").textContent=bodySizeScale.toFixed(1)+"×"};
 $("speed").oninput=syncSpeedUI;
