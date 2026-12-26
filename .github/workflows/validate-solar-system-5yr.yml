@@ -32,14 +32,30 @@ jobs:
           python-version: "3.12"
       - name: Install SPICE wrapper
         run: python -m pip install spiceypy requests
-      - name: Run five-year integration and ephemeris comparison
+      - name: Run five-year EIH integration and ephemeris comparison
         run: python scripts/validate_solar_system_5yr.py --compare-satellite-system-barycentres --align-system-barycentres-to-de441 --eih-1pn --substeps 8
-      - name: Upload validation results
+      - name: Preserve EIH results
+        run: mv validation-output validation-output-eih
+      - name: Run matched five-year Newtonian control
+        run: python scripts/validate_solar_system_5yr.py --compare-satellite-system-barycentres --align-system-barycentres-to-de441 --newtonian-control --substeps 8
+      - name: Upload paired validation results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: solar-system-five-year-validation-direct-de441-barycentres
+          name: solar-system-five-year-validation-eih-vs-newtonian
           path: |
+            validation-output-eih/summary.md
+            validation-output-eih/five_year_report.json
+            validation-output-eih/planet_error_history.csv
+            validation-output-eih/trajectory.csv
+            validation-output-eih/initial.csv
+            validation-output-eih/checkpoints.txt
+            validation-output-eih/simulator.cpp
+            validation-output-eih/reference_vectors.json
+            validation-output-eih/direct_system_barycentre_reference_vectors.json
+            validation-output-eih/direct_system_barycentre_error_history.csv
+            validation-output-eih/system_barycentre_alignment.json
+            validation-output-eih/aligned_reference_vectors.json
             validation-output/summary.md
             validation-output/five_year_report.json
             validation-output/planet_error_history.csv
