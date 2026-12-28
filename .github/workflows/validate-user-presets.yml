@@ -1,4 +1,4 @@
-name: Validate user presets
+name: Validate user presets and five-year JavaScript physics engines
 
 on:
   push:
@@ -19,9 +19,16 @@ on:
       - "scripts/user-presets-browser-test.cjs"
       - "scripts/build_standalone.py"
       - ".github/workflows/validate-user-presets.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "scripts/validate_js_engines_5yr.cjs"
+      - ".github/workflows/validate-user-presets.yml"
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   user-presets:
@@ -50,6 +57,7 @@ jobs:
           done
           node --check scripts/user-presets-browser-test.cjs
           node --check tests/preset-store.test.cjs
+          node --check scripts/validate_js_engines_5yr.cjs
 
       - name: Run preset-store regression tests
         run: node tests/preset-store.test.cjs
@@ -77,3 +85,54 @@ jobs:
           name: user-presets-browser-test-failure
           path: user-presets-test-failure.png
           if-no-files-found: ignore
+
+  five-year-js-engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out validation harness
+        uses: actions/checkout@v4
+
+      - name: Check out the exact simulator feature branch
+        uses: actions/checkout@v4
+        with:
+          repository: ifaac/Gravity-Simulator-3D
+          ref: feature/selectable-eih-1pn
+          path: simulator-source
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download immutable JPL reference checkpoints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --location \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/17931295662/zip" \
+            --output /tmp/solar-system-reference.zip
+          mkdir -p previous-validation
+          unzip -q /tmp/solar-system-reference.zip -d previous-validation
+          test -s previous-validation/validation-output-eih/reference_vectors.json
+          test -s previous-validation/validation-output-eih/checkpoints.txt
+
+      - name: Run five-year production JavaScript engine comparison
+        env:
+          SOURCE_DIR: simulator-source
+          REFERENCE_DIR: previous-validation/validation-output-eih
+          OUTPUT_DIR: validation-output-js-5yr
+          SUBSTEPS: "4"
+        run: node scripts/validate_js_engines_5yr.cjs
+
+      - name: Upload five-year JavaScript comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: five-year-javascript-physics-engine-comparison
+          path: validation-output-js-5yr/
+          if-no-files-found: warn
+          retention-days: 30
