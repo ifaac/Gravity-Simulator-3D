@@ -1,0 +1,65 @@
+name: Five-year JavaScript physics-engine validation
+
+on:
+  push:
+    branches:
+      - validation/js-eih-1pn-5yr
+    paths:
+      - "scripts/validate_js_engines_5yr.cjs"
+      - ".github/workflows/validate-js-engines-5yr.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: javascript-five-year-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out validation branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download immutable JPL reference checkpoints
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          curl --fail --location \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer \${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/\${GITHUB_REPOSITORY}/actions/artifacts/17931295662/zip" \
+            --output /tmp/solar-system-reference.zip
+          mkdir -p previous-validation
+          unzip -q /tmp/solar-system-reference.zip -d previous-validation
+          test -s previous-validation/validation-output-eih/reference_vectors.json
+          test -s previous-validation/validation-output-eih/checkpoints.txt
+
+      - name: Check validation harness syntax
+        run: node --check scripts/validate_js_engines_5yr.cjs
+
+      - name: Run five-year production JavaScript engine comparison
+        env:
+          REFERENCE_DIR: previous-validation/validation-output-eih
+          OUTPUT_DIR: validation-output-js-5yr
+          SUBSTEPS: "4"
+        run: node scripts/validate_js_engines_5yr.cjs
+
+      - name: Upload five-year JavaScript comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: five-year-javascript-physics-engine-comparison
+          path: validation-output-js-5yr/
+          if-no-files-found: warn
+          retention-days: 30
