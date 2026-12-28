@@ -3,6 +3,7 @@ name: Validate user presets and five-year JavaScript physics engines
 on:
   push:
     branches:
+      - validation/js-eih-1pn-5yr-main
       - user-presets
       - main
     paths:
