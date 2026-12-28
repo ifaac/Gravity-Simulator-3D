@@ -7,6 +7,12 @@ on:
     paths:
       - "scripts/validate_js_engines_5yr.cjs"
       - ".github/workflows/validate-js-engines-5yr.yml"
+  pull_request:
+    branches:
+      - feature/selectable-eih-1pn
+    paths:
+      - "scripts/validate_js_engines_5yr.cjs"
+      - ".github/workflows/validate-js-engines-5yr.yml"
   workflow_dispatch:
 
 permissions:
