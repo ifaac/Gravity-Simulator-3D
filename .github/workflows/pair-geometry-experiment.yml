@@ -1,0 +1,37 @@
+name: Experimental pair-geometry cache benchmark
+
+on:
+  push:
+    branches:
+      - "experiments/pair-geometry-cache-20270102"
+    paths:
+      - "wasm/team_step.hpp"
+      - "wasm/team_step.baseline.hpp"
+      - "wasm/pair-geometry-benchmark.cjs"
+      - "wasm/run-pair-geometry-experiment.sh"
+      - ".github/workflows/pair-geometry-experiment.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out experimental branch
+        uses: actions/checkout@v4
+      - name: Build candidate and compare with exact production baseline
+        run: |
+          docker build -t gravity-simulator-wasm ./wasm
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/wasm \
+            gravity-simulator-wasm bash ./run-pair-geometry-experiment.sh
+      - name: Upload exact-state and timing report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-geometry-cache-comparison
+          path: wasm/pair-geometry-benchmark.json
+          if-no-files-found: error
+          retention-days: 30
