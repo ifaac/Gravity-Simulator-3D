@@ -1,0 +1,48 @@
+name: Experimental explicit Wasm SIMD force kernel
+
+on:
+  push:
+    branches:
+      - experiments/wasm-simd-force-20270102
+    paths:
+      - ".github/workflows/wasm-simd-force-experiment.yml"
+      - "wasm/team_step.hpp"
+      - "wasm/team_simd.hpp"
+      - "wasm/simd-force-benchmark.cjs"
+      - "wasm/simd-force-experiment-run.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out experimental branch and main baseline
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build Emscripten toolchain image
+        run: docker build -t gravity-simulator-wasm ./wasm
+
+      - name: Build baseline, validate SIMD, and benchmark both kernels
+        run: |
+          docker run --rm -e RUN_BENCHMARKS=0 \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/wasm \
+            gravity-simulator-wasm bash ./simd-force-experiment-run.sh
+
+      - name: Upload compiled kernels and benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: explicit-wasm-simd-force-experiment
+          path: |
+            wasm/simd-force-benchmark-results.json
+            wasm/dist-mt-baseline/gravity-core.js
+            wasm/dist-mt-baseline/gravity-core.wasm
+            wasm/dist-mt/gravity-core.js
+            wasm/dist-mt/gravity-core.wasm
+          if-no-files-found: error
+          retention-days: 7
